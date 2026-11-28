@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "output-strava"
+version = "0.1.0"
+description = "Strava GPU output subsystem for the OoS-8 Out-of-Sync Computer."
+requires-python = ">=3.11"
+dependencies = ["requests>=2.31"]
+
+[project.scripts]
+output-strava = "output_strava.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+output_strava = ["data/*.json", "preview.html"]
