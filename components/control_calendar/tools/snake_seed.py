@@ -34,10 +34,12 @@ def board_commands() -> list[tuple[str, list[int]]]:
     return cmds + [("TILE", [FIRST_FOOD, FOOD])]
 
 
-def disk_writes() -> list[tuple[int, int]]:
-    """(sector, byte) pairs: the food list, then the 0x00 terminator."""
-    pairs = [(i + 1, tile) for i, tile in enumerate(FOOD_LIST)]
-    return pairs + [(len(FOOD_LIST) + 1, 0x00)]
+def disk_writes(sectors: int | None = None) -> list[tuple[int, int]]:
+    """(sector, byte) pairs: the food list from sector 1, then the 0x00 terminator. A disk with
+    fewer sectors gets a shorter list (sector 0 is unused, the last one holds the terminator)."""
+    foods = FOOD_LIST if sectors is None else FOOD_LIST[: max(0, sectors - 2)]
+    pairs = [(i + 1, tile) for i, tile in enumerate(foods)]
+    return pairs + [(len(foods) + 1, 0x00)]
 
 
 def board_tiles() -> dict[int, int]:
@@ -71,7 +73,10 @@ def seed_live(gpu_url: str, disk_url: str | None = None, log=print) -> None:
         log("gpu  FLIP")
     if disk_url:
         disk = HttpComponent(disk_url, "disk", timeout_s=120.0)
-        for sector, value in disk_writes():
+        sectors = disk.request("GET", "/health").get("sectors")
+        writes = disk_writes(sectors if isinstance(sectors, int) else None)
+        log(f"disk {sectors} sectors: {len(writes) - 1} more food after the first, then 0x00 (you've won)")
+        for sector, value in writes:
             disk.request("POST", "/disk/sector", {"data": isa.BYTES[sector]})
             disk.request("POST", "/disk/data", {"data": isa.BYTES[value], "sync_mode": "SYNC"})
             log(f"disk sector {isa.BYTES[sector]} <- {isa.BYTES[value]}")
