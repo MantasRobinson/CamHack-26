@@ -1,4 +1,4 @@
-"""Dual-pane Tinder + Instagram Reels screen-capture swipe input service (OOS-8)."""
+"""Snake joystick input service (OOS-8): Instagram Reels up/down + Discord buttons left/right."""
 
 from __future__ import annotations
 

@@ -1,0 +1,7 @@
+# Snake joystick (Instagram Reels up/down, Discord left/right)
+fastapi>=0.110
+uvicorn>=0.29
+pillow>=10
+mss>=9
+pynput>=1.7
+discord.py>=2.3

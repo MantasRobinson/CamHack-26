@@ -1,9 +1,20 @@
-"""FastAPI HTTP latch server + live split-screen debug HUD for SWIPE_INPUT (port 8005)."""
+"""SWIPE_INPUT (port 8005): the Snake joystick. Instagram Reels steers up/down, Discord left/right.
+
+Joystick mode (--encoding tile16, the GPU snake): the CPU's IN reads the heading. A read never blocks: it returns the next queued turn if there is
+one, else the current heading again (sticky, level-triggered; starts RIGHT, never 0x00). Turns
+that repeat or reverse the heading are dropped (reversing into the neck would end the game), and
+at most `max_queue` turns wait, so old swipes are never replayed. POST /reset re-arms it for a
+new game (heading RIGHT, queue empty).
+
+FIFO mode (--encoding grid8, the 8x8 snake_swipe program): every swipe is one move, and a SYNC
+read waits for the next swipe (up to --sync-timeout s, then 504).
+"""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import os
 import sys
 import threading
 from collections import deque
@@ -21,18 +32,20 @@ if __package__ in (None, ""):
     _THIS_DIR = str(Path(__file__).resolve().parent)
     if _THIS_DIR not in sys.path:
         sys.path.insert(0, _THIS_DIR)
+    from discord_buttons import DiscordButtons
     from capture import (
-        DIRECTION_TO_BYTE,
-    ENCODINGS,
+        ENCODINGS,
+        OPPOSITE,
         VALID_DIRECTIONS,
         CaptureConfig,
         DragEvent,
         SwipeCaptureManager,
     )
 else:
+    from .discord_buttons import DiscordButtons
     from .capture import (
-        DIRECTION_TO_BYTE,
-    ENCODINGS,
+        ENCODINGS,
+        OPPOSITE,
         VALID_DIRECTIONS,
         CaptureConfig,
         DragEvent,
@@ -62,17 +75,27 @@ class FakeSwipeRequest(BaseModel):
 
 
 class SwipeInputService:
-    """Thread-safe FIFO swipe latch compatible with control_calendar LiveInput."""
+    """Thread-safe sticky joystick latch compatible with control_calendar LiveInput."""
 
     def __init__(
         self,
         config: CaptureConfig | None = None,
         *,
-        max_queue: int = 64,
+        max_queue: int | None = None,
+        joystick: bool | None = None,
         default_sync_timeout_s: float = 90.0,
+        discord: DiscordButtons | None = None,
     ) -> None:
         self.config = config or CaptureConfig()
+        # joystick (tile16 / snake): sticky heading, never blocks, drops repeats and reversals.
+        # FIFO (grid8 / snake_swipe): every swipe is one move; SYNC waits for the next one.
+        self.joystick = self.config.encoding == "tile16" if joystick is None else joystick
+        if max_queue is None:
+            max_queue = 2 if self.joystick else 64
         self.default_sync_timeout_s = default_sync_timeout_s
+        self.discord = discord
+        if discord is not None:
+            discord.on_press = lambda direction: self.enqueue_swipe(direction, source="discord")
         self.byte_map = ENCODINGS[self.config.encoding]
         self._cond = threading.Condition()
         self._queue: deque[str] = deque(maxlen=max_queue)
@@ -89,6 +112,15 @@ class SwipeInputService:
 
     def start(self) -> None:
         self.capture.start()
+        if self.discord is not None:
+            self.discord.start()
+
+    def reset(self) -> dict[str, Any]:
+        """A new game: heading RIGHT, no queued turns."""
+        with self._cond:
+            self._queue.clear()
+            self._last_dir, self._last_data = "RIGHT", self.byte_map["RIGHT"]
+        return {"ok": True, "direction": "RIGHT", "data": self.byte_map["RIGHT"]}
 
     def stop(self) -> None:
         self.capture.stop()
@@ -119,8 +151,23 @@ class SwipeInputService:
             )
         byte_val = self.byte_map[norm]
         with self._cond:
-            if self._queue.maxlen is not None and len(self._queue) >= self._queue.maxlen:
-                raise SwipeInputError(409, "BUFFER_FULL", "Swipe input FIFO buffer is full")
+            full = self._queue.maxlen is not None and len(self._queue) >= self._queue.maxlen
+            ahead = self._queue[-1] if self._queue else self._last_dir   # heading once the queue runs
+            if not self.joystick:
+                if full:
+                    raise SwipeInputError(409, "BUFFER_FULL", "Swipe input FIFO buffer is full")
+                ignored = None
+            elif norm == ahead or norm == OPPOSITE[ahead]:
+                ignored = "same_heading" if norm == ahead else "reverse"
+            else:
+                ignored = "queue_full" if full else None
+            if ignored:
+                self._recent_events.appendleft({"source": source, "pane": source.upper(),
+                                                "direction": norm, "byte": byte_val,
+                                                "accepted": False, "reject_reason": ignored,
+                                                "diff_score": None})
+                return {"ok": False, "ignored": ignored, "direction": norm, "data": byte_val,
+                        "queue_len": len(self._queue)}
             self._queue.append(norm)
             if event is not None:
                 self._last_event = event
@@ -131,7 +178,7 @@ class SwipeInputService:
                 self._recent_events.appendleft(
                     {
                         "source": source,
-                        "pane": "FAKE",
+                        "pane": source.upper(),
                         "direction": norm,
                         "byte": byte_val,
                         "accepted": True,
@@ -164,6 +211,9 @@ class SwipeInputService:
             "last_data": last_data,
             "capture_active": self.capture.capture_active,
             "capture_error": self.capture.capture_error,
+            "encoding": self.config.encoding,
+            "mode": "joystick" if self.joystick else "fifo",
+            "discord": self.discord.status if self.discord else {"state": "off"},
             "require_visual_change": self.config.require_visual_change,
             "visual_diff_threshold": self.config.visual_diff_threshold,
             "last_diff_score": last_diff,
@@ -226,16 +276,30 @@ class SwipeInputService:
                     "error": None,
                 }
 
-            wait_s = self.default_sync_timeout_s if timeout_s is None else float(timeout_s)
+            if not self.joystick:   # FIFO (snake_swipe): SYNC waits for the next swipe
+                wait_s = self.default_sync_timeout_s if timeout_s is None else float(timeout_s)
+                if not self._queue:
+                    self._cond.wait_for(lambda: len(self._queue) > 0, timeout=max(0.0, wait_s))
+                if not self._queue:
+                    return 504, {
+                        "data": None,
+                        "error": {
+                            "code": "INPUT_TIMEOUT",
+                            "message": f"No swipe gesture received within {wait_s:.1f}s",
+                        },
+                    }
+            # joystick: the next queued turn, else the current heading again, at once (sticky).
             if not self._queue:
-                self._cond.wait_for(lambda: len(self._queue) > 0, timeout=max(0.0, wait_s))
-            if not self._queue:
-                return 504, {
-                    "data": None,
-                    "error": {
-                        "code": "INPUT_TIMEOUT",
-                        "message": f"No swipe gesture received within {wait_s:.1f}s",
-                    },
+                return 200, {
+                    "data": self._last_data,
+                    "direction": self._last_dir,
+                    "stale": False,
+                    "held": True,
+                    "ready": False,
+                    "queue_len": 0,
+                    "src": "SWIPE_INPUT",
+                    "sync_mode": mode,
+                    "error": None,
                 }
             direction = self._queue.popleft()
             data = self.byte_map[direction]
@@ -263,9 +327,10 @@ class SwipeInputService:
                     "last_data": self._last_data,
                     "capture_active": self.capture.capture_active,
                     "last_diff_score": self._last_diff_score,
+                    "discord": self.discord.status if self.discord else {"state": "off"},
                 },
                 "region": self.capture.region,
-                "split_x_rel": self.capture.split_x_rel,
+                "byte_map": self.byte_map,
                 "queue": list(self._queue),
                 "recent": list(self._recent_events),
             }
@@ -284,7 +349,7 @@ _PREVIEW_HTML = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OOS-8 Swipe Input HUD (Tinder + Reels)</title>
+<title>Snake Joystick HUD</title>
 <style>
 :root{color-scheme:dark;--bg:#0d1117;--panel:#141b23;--line:#283442;--text:#dce5ed;--muted:#8fa0b2;--green:#2ea043;--pink:#eb40c4;--cyan:#58c9df}
 *{box-sizing:border-box}
@@ -311,30 +376,34 @@ button:hover{border-color:var(--cyan);background:#1c2b38}
 <body>
 <header>
   <div>
-    <h1>SWIPE_INPUT · TINDER (L/R) + INSTAGRAM REELS (U/D)</h1>
-    <div class="sub">Split-screen screen-capture latch on port 8005 · Zero glue-code arithmetic</div>
+    <h1>SWIPE_INPUT · INSTAGRAM REELS (U/D) + DISCORD (L/R)</h1>
+    <div class="sub">Sticky joystick latch on port 8005 · Zero glue-code arithmetic</div>
   </div>
   <div id="status" class="sub">CONNECTING…</div>
 </header>
 <div class="grid">
   <section class="panel">
-    <h2>LIVE CAPTURE PREVIEW (~500ms)</h2>
-    <img id="frame" src="/preview/frame.png" alt="Split-screen capture preview">
+    <h2>REELS WINDOW (~500ms)</h2>
+    <img id="frame" src="/preview/frame.png" alt="Reels window capture preview">
   </section>
   <aside class="panel">
     <h2>MANUAL FALLBACK / DEMO PAD</h2>
     <div class="pad">
-      <span></span><button onclick="sendSwipe('UP')">▲ UP<br><small>0xF8</small></button><span></span>
-      <button onclick="sendSwipe('LEFT')">◀ LEFT<br><small>0xFF</small></button>
-      <button onclick="sendSwipe('DOWN')">▼ DOWN<br><small>0x08</small></button>
-      <button onclick="sendSwipe('RIGHT')">▶ RIGHT<br><small>0x01</small></button>
+      <span></span><button onclick="sendSwipe('UP')">▲ UP</button><span></span>
+      <button onclick="sendSwipe('LEFT')">◀ LEFT</button>
+      <button onclick="sendSwipe('DOWN')">▼ DOWN</button>
+      <button onclick="sendSwipe('RIGHT')">▶ RIGHT</button>
+    </div>
+    <div class="pad" style="grid-template-columns:1fr">
+      <button onclick="fetch('/reset',{method:'POST'}).then(refreshTelemetry)">RESET (new game: RIGHT)</button>
     </div>
     <h2>TELEMETRY</h2>
-    <div class="stat"><span>Capture Active</span><b id="cap">—</b></div>
-    <div class="stat"><span>Last Direction</span><b id="last">—</b></div>
+    <div class="stat"><span>Reels Capture</span><b id="cap">—</b></div>
+    <div class="stat"><span>Discord</span><b id="dc">—</b></div>
+    <div class="stat"><span>Heading (last read)</span><b id="last">—</b></div>
     <div class="stat"><span>Visual Diff Score</span><b id="diff">—</b></div>
     <div class="stat"><span>Queue Length</span><b id="qlen">0</b></div>
-    <h2 style="margin-top:12px">FIFO QUEUE</h2>
+    <h2 style="margin-top:12px">QUEUED TURNS</h2>
     <div id="queue" class="queue"><span class="sub">empty</span></div>
     <h2 style="margin-top:12px">RECENT GESTURES</h2>
     <ul id="recent" class="log"></ul>
@@ -352,6 +421,8 @@ async function refreshTelemetry(){
     const h = t.health || {};
     document.getElementById('status').textContent = h.capture_active ? 'LIVE CAPTURE ACTIVE' : 'HEADLESS / MANUAL FALLBACK';
     document.getElementById('cap').textContent = String(Boolean(h.capture_active));
+    const d = h.discord || {};
+    document.getElementById('dc').textContent = (d.state || 'off') + (d.error ? ': ' + d.error : '') + (d.presses ? ' · ' + d.presses + ' presses' : '');
     document.getElementById('last').textContent = (h.last_dir || '—') + ' (' + (h.last_data || '—') + ')';
     document.getElementById('diff').textContent = h.last_diff_score == null ? 'n/a' : Number(h.last_diff_score).toFixed(2);
     document.getElementById('qlen').textContent = String(h.queue_len ?? 0);
@@ -435,6 +506,10 @@ def create_app(service: SwipeInputService) -> FastAPI:
         except SwipeInputError as exc:
             return _err(exc)
 
+    @app.post("/reset")
+    def post_reset() -> dict[str, Any]:
+        return service.reset()
+
     @app.get("/telemetry")
     def get_telemetry() -> dict[str, Any]:
         return service.telemetry()
@@ -464,23 +539,35 @@ def _parse_bbox(raw: str | None) -> tuple[int, int, int, int] | None:
     return parts[0], parts[1], parts[2], parts[3]
 
 
+def _load_dotenv() -> None:
+    """Repo-root .env (DISCORD_BOT_TOKEN, DISCORD_CHANNEL_ID), without overriding the environment."""
+    env = Path(__file__).resolve().parents[2] / ".env"
+    if not env.exists():
+        return
+    for line in env.read_text(encoding="utf-8").splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and key and not key.startswith("#"):
+            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="input_swipe",
-        description="OOS-8 dual-pane Tinder + Instagram Reels screen-capture swipe input server",
+        description="OOS-8 Snake joystick: Instagram Reels (up/down) + Discord buttons (left/right)",
     )
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--monitor", type=int, default=1, help="mss monitor index (default 1)")
-    ap.add_argument("--bbox", default=None, help="Capture bounding box: left,top,width,height")
-    ap.add_argument("--split-x", type=int, default=None, help="Divider x offset inside capture")
-    ap.add_argument("--split-ratio", type=float, default=0.5, help="Divider ratio (default 0.5)")
+    ap.add_argument("--bbox", default=None,
+                    help="Reels window: left,top,width,height (default: right half of the monitor)")
     ap.add_argument("--min-drag-px", type=int, default=80, help="Minimum drag length in pixels")
     ap.add_argument("--axis-ratio", type=float, default=1.5, help="Primary/secondary axis ratio")
+    ap.add_argument("--scroll-debounce-ms", type=int, default=600,
+                    help="Quiet time that ends one scroll-wheel gesture")
     ap.add_argument(
         "--require-visual-change",
         action="store_true",
-        help="Require active pane frame to visually change after swipe",
+        help="Count a drag only if the Reels window visibly changed (not applied to the wheel)",
     )
     ap.add_argument(
         "--visual-diff-threshold",
@@ -497,10 +584,15 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--encoding",
         choices=sorted(ENCODINGS),
-        default="grid8",
-        help="Direction bytes: grid8 (8x8, UP=0xF8 DOWN=0x08) or tile16 (GPU snake, UP=0xF0 DOWN=0x10)",
+        default="tile16",
+        help="Direction bytes: tile16 (GPU snake, UP=0xF0 DOWN=0x10) or grid8 (snake_swipe, UP=0xF8 DOWN=0x08)",
     )
-    ap.add_argument("--sync-timeout", type=float, default=90.0, help="SYNC read timeout (seconds)")
+    ap.add_argument("--max-queue", type=int, default=None,
+                    help="Turns that may wait for the CPU (default 2 joystick, 64 FIFO)")
+    ap.add_argument("--sync-timeout", type=float, default=90.0, help="FIFO SYNC read timeout (s)")
+    ap.add_argument("--discord-channel", default=None,
+                    help="Channel id for the buttons (env DISCORD_CHANNEL_ID); token from DISCORD_BOT_TOKEN")
+    ap.add_argument("--no-discord", action="store_true", help="Don't start the Discord bot")
     ap.add_argument(
         "--headless",
         "--no-capture",
@@ -512,23 +604,36 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _load_dotenv()
     args = build_parser().parse_args(argv)
     cfg = CaptureConfig(
         monitor_index=args.monitor,
         bbox=_parse_bbox(args.bbox),
-        split_x=args.split_x,
-        split_ratio=args.split_ratio,
         min_drag_px=args.min_drag_px,
         axis_ratio=args.axis_ratio,
+        scroll_debounce_s=max(0.0, args.scroll_debounce_ms / 1000.0),
         require_visual_change=args.require_visual_change,
         visual_diff_threshold=args.visual_diff_threshold,
         after_snapshot_delay_s=max(0.0, args.after_delay_ms / 1000.0),
         headless=args.headless,
         encoding=args.encoding,
     )
-    service = SwipeInputService(cfg, default_sync_timeout_s=args.sync_timeout)
+    discord = None
+    token = os.environ.get("DISCORD_BOT_TOKEN", "").strip()
+    channel = (args.discord_channel or os.environ.get("DISCORD_CHANNEL_ID", "")).strip()
+    if args.no_discord:
+        print("[input] Discord off (--no-discord): left/right from the /preview pad only", flush=True)
+    elif token and channel.isdigit():
+        discord = DiscordButtons(token, int(channel), on_press=lambda _d: None)
+    else:
+        print("[input] Discord off: set DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID in .env", flush=True)
+    service = SwipeInputService(cfg, max_queue=args.max_queue, discord=discord,
+                                default_sync_timeout_s=args.sync_timeout)
+    print(f"[input] SWIPE_INPUT on http://{args.host}:{args.port}  encoding={cfg.encoding}  "
+          f"mode={'joystick' if service.joystick else 'fifo'}  "
+          f"Reels window={service.capture.region}  HUD: /preview", flush=True)
     app = create_app(service)
-    uvicorn.run(app, host=args.host, port=args.port)
+    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
     return 0
 
 

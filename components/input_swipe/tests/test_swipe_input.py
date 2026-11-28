@@ -1,7 +1,8 @@
-"""Unit and integration tests for dual-pane Tinder + Reels swipe input and Snake ISA v1."""
+"""Tests for the Snake joystick input (Instagram Reels up/down, Discord left/right) and Snake ISA v1."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import threading
@@ -25,6 +26,7 @@ from components.input_swipe.capture import (  # noqa: E402
     SwipeCaptureManager,
     classify_drag,
 )
+from components.input_swipe.discord_buttons import DiscordButtons  # noqa: E402
 from components.input_swipe.server import SwipeInputService, create_app  # noqa: E402
 from conftest import Rig  # noqa: E402
 from control_calendar.programs import PROGRAMS_DIR, list_programs, load_words  # noqa: E402
@@ -54,34 +56,10 @@ class _SwipeServiceInputAdapter:
 # ---- 1 & 2 & 3. Gesture classification + thresholds + visual diff ----------------------------
 
 
-def test_left_pane_tinder_horizontal_drags_and_vertical_ignore():
-    kw = {
-        "region_left": 0,
-        "region_top": 0,
-        "region_width": 1000,
-        "region_height": 800,
-        "split_x_rel": 500,
-        "min_drag_px": 80,
-        "axis_ratio": 1.5,
-    }
-    right = classify_drag(200, 400, 340, 410, **kw)
-    assert right.accepted is True
-    assert right.pane == "TINDER"
-    assert right.direction == "RIGHT"
-    assert right.byte == "0x01"
-
-    left = classify_drag(340, 400, 180, 390, **kw)
-    assert left.accepted is True
-    assert left.pane == "TINDER"
-    assert left.direction == "LEFT"
-    assert left.byte == "0xFF"
-
-    # Vertical drag in Tinder pane must be ignored
-    vert = classify_drag(250, 200, 255, 420, **kw)
-    assert vert.accepted is False
-    assert vert.pane == "TINDER"
-    assert vert.direction is None
-    assert vert.reject_reason == "wrong_axis"
+def test_drags_outside_the_reels_window_are_ignored():
+    kw = {"region_left": 500, "region_top": 0, "region_width": 500, "region_height": 800}
+    out = classify_drag(200, 400, 210, 200, **kw)                  # left of the Reels window
+    assert out.accepted is False and out.pane == "OUTSIDE" and out.reject_reason == "outside_region"
 
 
 def test_right_pane_reels_vertical_drags_and_horizontal_ignore():
@@ -90,7 +68,6 @@ def test_right_pane_reels_vertical_drags_and_horizontal_ignore():
         "region_top": 0,
         "region_width": 1000,
         "region_height": 800,
-        "split_x_rel": 500,
         "min_drag_px": 80,
         "axis_ratio": 1.5,
     }
@@ -117,7 +94,6 @@ def test_right_pane_reels_vertical_drags_and_horizontal_ignore():
 def test_accidental_small_clicks_diagonals_and_visual_diff():
     cfg = CaptureConfig(
         bbox=(0, 0, 1000, 800),
-        split_x=500,
         min_drag_px=80,
         axis_ratio=1.5,
         require_visual_change=False,
@@ -130,14 +106,13 @@ def test_accidental_small_clicks_diagonals_and_visual_diff():
     assert mgr.evaluate_drag(700, 200, 710, 250).reject_reason == "below_threshold"
 
     # Diagonal drag failing 1.5x axis ratio
-    diag = mgr.evaluate_drag(200, 200, 300, 290)
+    diag = mgr.evaluate_drag(200, 200, 290, 300)
     assert diag.accepted is False
     assert diag.reject_reason == "wrong_axis"
 
     # Visual diff verification when require_visual_change=True
     strict_cfg = CaptureConfig(
         bbox=(0, 0, 1000, 800),
-        split_x=500,
         min_drag_px=80,
         axis_ratio=1.5,
         require_visual_change=True,
@@ -147,16 +122,16 @@ def test_accidental_small_clicks_diagonals_and_visual_diff():
     strict_mgr = SwipeCaptureManager(strict_cfg)
     same_a = Image.new("RGB", (200, 200), (30, 30, 30))
     same_b = Image.new("RGB", (200, 200), (30, 30, 30))
-    rejected = strict_mgr.evaluate_drag(200, 400, 340, 400, before_img=same_a, after_img=same_b)
+    rejected = strict_mgr.evaluate_drag(200, 400, 200, 540, before_img=same_a, after_img=same_b)
     assert rejected.accepted is False
     assert rejected.reject_reason == "no_visual_change"
     assert rejected.diff_score == 0.0
 
     changed = Image.new("RGB", (200, 200), (220, 40, 120))
-    accepted = strict_mgr.evaluate_drag(200, 400, 340, 400, before_img=same_a, after_img=changed)
+    accepted = strict_mgr.evaluate_drag(200, 400, 200, 540, before_img=same_a, after_img=changed)
     assert accepted.accepted is True
-    assert accepted.direction == "RIGHT"
-    assert accepted.byte == "0x01"
+    assert accepted.direction == "DOWN"
+    assert accepted.byte == "0x08"
     assert accepted.diff_score is not None and accepted.diff_score > 5.0
 
 
@@ -227,7 +202,7 @@ def test_http_health_latch_sync_and_async():
 
         # Preview HUD & PNG snapshot
         hud = client.get("/preview")
-        assert hud.status_code == 200 and "TINDER (L/R)" in hud.text
+        assert hud.status_code == 200 and "INSTAGRAM REELS (U/D) + DISCORD (L/R)" in hud.text
         png = client.get("/preview/frame.png")
         assert png.status_code == 200 and png.content.startswith(b"\x89PNG")
 
@@ -314,23 +289,101 @@ def test_tile16_swipe_bytes_steer_the_gpu_snake():
     from tools import snake_seed
 
     svc = SwipeInputService(CaptureConfig(headless=True, encoding="tile16"))
-    for d, b in (("RIGHT", "0x01"), ("LEFT", "0xFF"), ("DOWN", "0x10"), ("UP", "0xF0")):
+    assert svc.joystick and svc.health()["mode"] == "joystick"
+    for d, b in (("DOWN", "0x10"), ("LEFT", "0xFF"), ("UP", "0xF0"), ("RIGHT", "0x01")):
         assert svc.enqueue_swipe(d)["data"] == b
-        assert svc.read_latch("ASYNC")[1]["data"] == b
+        assert svc.read_latch("SYNC")[1]["data"] == b
 
-    mgr = SwipeCaptureManager(CaptureConfig(bbox=(0, 0, 1000, 800), split_x=500,
-                                            encoding="tile16", headless=True))
+    mgr = SwipeCaptureManager(CaptureConfig(bbox=(0, 0, 1000, 800), encoding="tile16", headless=True))
     assert mgr.evaluate_drag(750, 500, 760, 350).byte == "0xF0"   # Reels drag up
-    assert mgr.evaluate_drag(200, 400, 340, 400).byte == "0x01"   # Tinder drag right
+    assert mgr.evaluate_drag(200, 400, 340, 400).accepted is False   # horizontal: not Reels
 
     rig = Rig()
     snake_seed.seed_mocks(rig.subs.vram, rig.subs.disk)
     rig.load(load_words("snake"))
     rig.subs.input = _SwipeServiceInputAdapter(svc)
-    svc.enqueue_swipe("RIGHT")
+
+    def head_at(addr: str) -> None:
+        for _ in range(200):
+            if rig.ram("0x08") == addr:
+                return
+            rig.step()
+        raise AssertionError(f"head never reached {addr}: at {rig.ram('0x08')}")
+
+    head_at("0xA6")                    # nobody steered: the heading holds RIGHT
     svc.enqueue_swipe("DOWN")
-    for _ in range(400):
-        if rig.ram("0x08") == "0xB6":
-            break
-        rig.step()
-    assert rig.ram("0x08") == "0xB6"   # right to 0xA6, then down one tile to 0xB6
+    head_at("0xB6")                    # then down one tile
+
+
+# ---- 7. joystick semantics (tile16): sticky, never blocks, no reversal, short queue ----------
+
+
+def _joystick() -> SwipeInputService:
+    return SwipeInputService(CaptureConfig(headless=True, encoding="tile16"))
+
+
+def test_unsteered_sync_read_returns_right_at_once():
+    svc = _joystick()
+    t0 = time.monotonic()
+    status, body = svc.read_latch("SYNC")
+    assert status == 200 and body["data"] == "0x01" and body["held"] is True
+    assert time.monotonic() - t0 < 0.05
+    assert svc.read_latch("SYNC")[1]["data"] == "0x01"            # sticky, never 0x00
+
+
+def test_joystick_drops_repeats_and_reversals_and_keeps_two_turns():
+    svc = _joystick()
+    assert svc.enqueue_swipe("RIGHT")["ignored"] == "same_heading"
+    assert svc.enqueue_swipe("LEFT")["ignored"] == "reverse"       # into the neck
+    assert svc.enqueue_swipe("UP")["ok"] is True
+    assert svc.enqueue_swipe("DOWN")["ignored"] == "reverse"       # reverses the queued UP
+    assert svc.enqueue_swipe("LEFT")["ok"] is True
+    assert svc.enqueue_swipe("DOWN")["ignored"] == "queue_full"
+    assert [svc.read_latch("SYNC")[1]["direction"] for _ in range(3)] == ["UP", "LEFT", "LEFT"]
+
+
+def test_reset_rearms_the_joystick_for_a_new_game():
+    svc, client = _joystick(), None
+    client = TestClient(create_app(svc))
+    with client:
+        client.post("/fake/swipe", json={"direction": "UP"})
+        client.post("/latch/read", json={"sync_mode": "SYNC"})
+        client.post("/fake/swipe", json={"direction": "LEFT"})
+        assert client.post("/reset").json()["data"] == "0x01"
+        assert client.get("/latch").json() == {"ready": False, "data": "0x01", "direction": "RIGHT",
+                                               "queue_len": 0, "src": "SWIPE_INPUT", "error": None}
+        assert client.get("/health").json()["discord"]["state"] == "off"
+
+
+def test_scroll_wheel_in_the_reels_window_is_one_debounced_turn():
+    mgr = SwipeCaptureManager(CaptureConfig(bbox=(500, 0, 500, 800), encoding="tile16", headless=True,
+                                            scroll_debounce_s=0.5))
+    assert mgr.evaluate_scroll(100, 400, -1, now=10.0) is None     # outside the window
+    first = mgr.evaluate_scroll(700, 400, -1, now=10.0)            # wheel down: next reel
+    assert first.direction == "UP" and first.byte == "0xF0" and first.gesture == "scroll"
+    assert mgr.evaluate_scroll(700, 400, -1, now=10.3) is None     # same flick
+    assert mgr.evaluate_scroll(700, 400, -1, now=10.7) is None     # still within 0.5 s of the last
+    assert mgr.evaluate_scroll(700, 400, 1, now=11.5).direction == "DOWN"
+
+
+def test_discord_button_press_acknowledges_then_turns():
+    svc = _joystick()
+    bot = DiscordButtons("token", 123, on_press=lambda _d: None, log=lambda *_: None)
+    svc_with_bot = SwipeInputService(CaptureConfig(headless=True, encoding="tile16"), discord=bot)
+    acks = []
+
+    class Response:
+        async def defer(self):
+            acks.append(svc_with_bot.latch()["queue_len"])          # acked before the turn lands
+
+    class Interaction:
+        response = Response()
+
+    asyncio.run(bot.press(Interaction(), "LEFT"))                   # reversal: ignored
+    asyncio.run(bot.press(Interaction(), "RIGHT"))                  # repeat: ignored
+    svc_with_bot.enqueue_swipe("UP")
+    asyncio.run(bot.press(Interaction(), "LEFT"))
+    assert acks == [0, 0, 1] and bot.presses == 3
+    assert [svc_with_bot.read_latch("SYNC")[1]["direction"] for _ in range(2)] == ["UP", "LEFT"]
+    assert "token" not in str(bot.status)
+    assert svc.health()["discord"] == {"state": "off"}

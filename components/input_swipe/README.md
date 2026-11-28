@@ -1,72 +1,75 @@
-# `input_swipe` — Dual-Pane Tinder + Instagram Reels Swipe Input Service
+# `input_swipe`: the Snake joystick (Instagram Reels up/down, Discord left/right)
 
-OOS-8 Input HTTP latch service (`SWIPE_INPUT`, default port `8005`) for **2D Snake**.
+OOS-8 input latch (`SWIPE_INPUT`, port `8005`), a drop-in for `control_calendar`'s `LiveInput`.
 
-Place a split-screen browser side by side:
-- **Left half (Tinder):** click-and-drag horizontally (`|dx| >= 80 px` and `|dx| > 1.5 * |dy|`)
-  - Drag Right (`dx > 0`) → `RIGHT` (`0x01`)
-  - Drag Left (`dx < 0`) → `LEFT` (`0xFF`)
-- **Right half (Instagram Reels):** click-and-drag vertically (`|dy| >= 80 px` and `|dy| > 1.5 * |dx|`)
-  - Drag Up (`dy < 0`, next reel) → `UP` (`0xF8`)
-  - Drag Down (`dy > 0`, previous reel) → `DOWN` (`0x08`)
+- **Up/down: Instagram Reels.** Put Reels (instagram.com/reels) in a browser window on the right
+  half of the screen (or pass `--bbox`). Scrolling to the next reel (wheel down, or a drag up) is
+  `UP`; the previous reel is `DOWN`. One wheel flick is one turn (`--scroll-debounce-ms`, 600).
+  A drag must be mostly vertical (`|dy| >= 80 px` and `|dy| > 1.5 * |dx|`). Anything outside the
+  Reels window is ignored.
+- **Left/right: Discord.** A bot posts a message with **◀ LEFT** / **RIGHT ▶** buttons in one
+  channel; each click is one turn, from the Discord app on a laptop or a phone. Buttons need no
+  privileged intents. Without a token the service still runs (Reels and the HUD pad steer).
+- **HUD:** `http://127.0.0.1:8005/preview`: the Reels window, a D-pad, **Reset**, the Discord
+  state, the queued turns and recent gestures (rejected ones say why).
 
-> **Out-of-Sync Purity:** `input_swipe` contains zero game or coordinate arithmetic. It only classifies mouse-drag geometry and maps directions via static tables to 8-bit delta bytes. All coordinate addition and 8×8 grid wrap-around run inside `snake_swipe.asm` on `alu_maps`.
+> **Out-of-Sync purity:** no game or coordinate arithmetic here. Gestures map to direction bytes
+> through static tables (`ENCODINGS`, `OPPOSITE`); every addition runs on the Maps ALU.
 
-## Direction encodings
+## Modes
 
-| --encoding | Board | RIGHT | LEFT | DOWN | UP | Program |
-|---|---|---|---|---|---|---|
-| `grid8` (default) | 8x8 | 0x01 | 0xFF | 0x08 | 0xF8 | `snake_swipe` |
-| `tile16` | 16x8 GPU tile map | 0x01 | 0xFF | 0x10 | 0xF0 | `snake` (team's Google Sheets snake) |
+| `--encoding` | Board | RIGHT | LEFT | DOWN | UP | Program | Mode |
+|---|---|---|---|---|---|---|---|
+| `tile16` (CLI default) | 16x8 GPU tile map | 0x01 | 0xFF | 0x10 | 0xF0 | `snake` | joystick |
+| `grid8` | 8x8 | 0x01 | 0xFF | 0x08 | 0xF8 | `snake_swipe` | FIFO |
 
-For the team's `snake` run: `python -m components.input_swipe --encoding tile16`.
+- **Joystick** (real-time Snake): a read never blocks. It returns the next queued turn, else the
+  current heading again (sticky; starts `RIGHT`, never `0x00`). A turn that repeats the heading or
+  reverses it (into the neck) is dropped, and at most 2 turns wait (`--max-queue`), so old swipes
+  are never replayed. `POST /reset` (or `tools/snake_seed.py`) starts a new game: heading `RIGHT`,
+  no queued turns.
+- **FIFO** (`snake_swipe`, turn-based): every swipe is one move; a SYNC read waits for the next
+  one (`--sync-timeout`, 90 s, then 504); ASYNC repeats the last byte with `stale: true`.
 
-## HTTP Endpoints
+## Discord setup (once, about 5 minutes)
 
-Drop-in compatible with `components/control_calendar/src/control_calendar/adapters/input.py` (`LiveInput`):
+1. https://discord.com/developers/applications → **New Application** → **Bot** → **Reset Token**,
+   copy it. No privileged intents are needed.
+2. **OAuth2 → URL Generator:** scope `bot`, permissions **View Channels** and **Send Messages**.
+   Open the URL and add the bot to your server.
+3. Discord **Settings → Advanced → Developer Mode** on; right-click the channel → **Copy Channel ID**.
+4. In the repo-root `.env` (never committed):
+   ```
+   DISCORD_BOT_TOKEN=...
+   DISCORD_CHANNEL_ID=...
+   ```
+On start the bot posts the buttons in that channel; the HUD's Discord line says `ready` (or why not).
+
+## Run
+
+```powershell
+.\.venv\Scripts\pip install -r components\input_swipe\requirements.txt
+.\.venv\Scripts\python -m components.input_swipe                     # tile16 joystick, Reels = right half
+.\.venv\Scripts\python -m components.input_swipe --bbox 960,0,960,1080   # Reels window: left,top,width,height
+.\.venv\Scripts\python -m components.input_swipe --headless --no-discord # no mouse hook, no bot: HUD pad only
+.\.venv\Scripts\python -m components.input_swipe --encoding grid8        # the 8x8 snake_swipe (FIFO)
+```
+
+`start_all.ps1` starts it on 8005 with `--encoding tile16` (headless, no Discord, with `-Mock`).
+
+## HTTP
 
 | Method & Path | Purpose |
 |---|---|
-| `GET /health` | Service status, queue length, last direction, capture state, diff score |
-| `GET /latch` | Non-destructive peek (`ready`, `data`, `direction`, `queue_len`) |
-| `POST /latch/read` | Pops next swipe in `SYNC` (waits up to timeout) or `ASYNC` (repeats last latched byte with `stale: true` when empty) |
-| `POST /fake/swipe` | Inject `{"direction": "UP" \| "DOWN" \| "LEFT" \| "RIGHT"}` for testing/fallback |
-| `GET /preview` | Live split-screen debug HUD (~500ms refresh) with divider overlay, drag vector arrow, diff score, FIFO queue, and manual D-pad |
-| `GET /preview/frame.png` | Annotated PNG snapshot of the capture area |
+| `GET /health` | status, mode, encoding, queue length, last heading, Reels capture and Discord state |
+| `GET /latch` | non-destructive peek (`ready`, `data`, `direction`, `queue_len`) |
+| `POST /latch/read` | the CPU's `IN` (see Modes) |
+| `POST /fake/swipe` | `{"direction": "UP" \| "DOWN" \| "LEFT" \| "RIGHT"}`, as if gestured |
+| `POST /reset` | new game: heading `RIGHT`, queue cleared |
+| `GET /preview`, `GET /preview/frame.png`, `GET /telemetry` | the HUD |
 
-## CLI Flags & Calibration
+## Options
 
-```powershell
-# Default live split-screen capture on primary monitor (port 8005)
-.\.venv\Scripts\python.exe -m components.input_swipe --port 8005
-
-# Custom split divider (e.g. 920px) and strict visual-change verification
-.\.venv\Scripts\python.exe -m components.input_swipe --split-x 920 --require-visual-change --visual-diff-threshold 5.0
-
-# Custom capture bounding box (left,top,width,height)
-.\.venv\Scripts\python.exe -m components.input_swipe --bbox 0,80,1920,960
-
-# Headless mode (no global mouse/screen capture; use /fake/swipe or /preview D-pad)
-.\.venv\Scripts\python.exe -m components.input_swipe --headless
-```
-
-## Launching the Snake Demo
-
-Start the OOS-8 stack (using `SWIPE_INPUT` instead of `TWITCH_IN` on port `8005`):
-
-```powershell
-# Terminal 1: Swipe input service (live split-screen capture + /preview HUD)
-.\.venv\Scripts\python.exe -m components.input_swipe --port 8005
-
-# Terminal 2..6: Other OOS-8 subsystems (or mock flags as needed)
-.\.venv\Scripts\python.exe -m alu_maps serve --port 8002
-.\.venv\Scripts\python.exe -m uvicorn spotify_mem:app --host 127.0.0.1 --port 8003
-.\.venv\Scripts\python.exe -m chessdisk serve --port 8004 --fake
-.\.venv\Scripts\python.exe -m output_strava serve --port 8006 --dry-run
-.\.venv\Scripts\python.exe -m control_calendar serve --clock wikipedia --port 8000
-.\.venv\Scripts\python.exe -m wikiclock --ui --port 8765 --webhook http://127.0.0.1:8000/tick --trigger rising
-```
-
-Then open:
-- **Control Unit Dashboard:** `http://127.0.0.1:8000/` → select `snake_swipe` → **Load** → **Run**
-- **Swipe Debug HUD:** `http://127.0.0.1:8005/preview`
+`--require-visual-change` counts a drag only if the Reels window visibly changed
+(`--visual-diff-threshold`, `--after-delay-ms`); the wheel is not checked. `--monitor` picks the
+screen for the default Reels window.

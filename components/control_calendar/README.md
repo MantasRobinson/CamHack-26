@@ -144,9 +144,10 @@ disk (sector k = the k-th food after the first, `0x00` ends the list: you've won
 eaten sends the score to Strava. One step is 16 instructions, 3 of them on the Maps ALU.
 
 - **Input:** `IN` reads a heading byte: `0x01` right, `0xFF` left, `0x10` down, `0xF0` up. The
-  joystick service keeps it until the next press, starts at `0x01` and never serves `0x00`: a zero
-  heading doesn't crash the game, it corrupts it (the tail overtakes the head). `snake_seed.py`
-  sets the mock heading to `0x01` for you.
+  joystick (`components/input_swipe --encoding tile16`: Instagram Reels up/down, Discord buttons
+  left/right) keeps it until the next turn, starts at `0x01`, never serves `0x00` and drops
+  reversals: a zero heading doesn't crash the game, it corrupts it (the tail overtakes the head).
+  `snake_seed.py` resets the heading to `0x01` (the mock input, or the joystick's `/reset`).
 - **Twitch fallback:** with the Twitch latch, every `!in 1` (or 255, 16, 240) is one move, so the
   game is turn-based. Each move waits up to 90 s for chat (`--sync-timeout`); then the CU pauses.
 - **Rules:** eating grows the snake by one. Hitting a wall or the snake draws the head on it and

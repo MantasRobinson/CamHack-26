@@ -5,7 +5,8 @@
 
 Loading a program resets RAM, not the board or the disk, so this can run before or after
 `load snake`. It is an offline tool talking to the GPU and disk services directly, not through
-the CPU. It also sets the CU's mock heading to right (0x01) when the input is mocked. The layout must
+the CPU. It also sets the heading to right (0x01): the CU's mock input, or the live joystick's
+POST /reset (heading right, queued turns dropped). The layout must
 match programs/snake.asm (tests/test_snake.py checks that).
 """
 
@@ -76,21 +77,28 @@ def seed_live(gpu_url: str, disk_url: str | None = None, log=print) -> None:
             log(f"disk sector {isa.BYTES[sector]} <- {isa.BYTES[value]}")
 
 
-def start_heading(cu_url: str, log=print) -> None:
-    """A 0x00 heading doesn't crash the game, it corrupts it (the tail overtakes
-    the head), so with --mock input set the heading to right before RUN. A live controller must
-    start at 0x01 itself and never serve 0x00."""
+def start_heading(cu_url: str, input_url: str | None = None, log=print) -> None:
+    """A 0x00 heading doesn't crash the game, it corrupts it (the tail overtakes the head), and
+    a heading left over from the last game reverses into the neck, so start every game heading
+    right: the CU's mock input, or the live joystick's /reset."""
     import httpx
 
     try:
         r = httpx.post(f"{cu_url}/mock/input", json={"data": isa.BYTES[RIGHT]}, timeout=5.0)
     except httpx.HTTPError:
-        log(f"cu   not reachable at {cu_url}: set the heading to 0x01 before RUN")
-        return
-    if r.status_code == 200:
+        r = None
+        log(f"cu   not reachable at {cu_url}")
+    if r is not None and r.status_code == 200:
         log("cu   mock input heading <- 0x01 (right)")
+        return
+    try:
+        r = httpx.post(f"{input_url}/reset", timeout=5.0) if input_url else None
+    except httpx.HTTPError:
+        r = None
+    if r is not None and r.status_code == 200:
+        log(f"in   joystick reset: heading {r.json().get('data')} (right), no queued turns")
     else:
-        log("cu   input is live: the controller must start at 0x01, never 0x00")
+        log("in   could not reset the joystick: make sure its heading is 0x01 (right) before RUN")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -102,10 +110,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--disk", default=o.urls.get("disk", "http://127.0.0.1:8004"))
     ap.add_argument("--no-disk", action="store_true", help="don't write the food list")
     ap.add_argument("--cu", default=f"http://127.0.0.1:{o.port}", help="to set the mock heading")
+    ap.add_argument("--input", default=o.urls.get("input", "http://127.0.0.1:8005"),
+                    help="the live joystick, reset to heading right")
     args = ap.parse_args(argv)
     seed_live(args.gpu, None if args.no_disk else args.disk)
-    start_heading(args.cu)
-    print("board ready: load snake, set the heading, then run")
+    start_heading(args.cu, args.input)
+    print("board ready: load snake, then run")
     return 0
 
 
