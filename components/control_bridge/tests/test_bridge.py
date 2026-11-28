@@ -118,3 +118,49 @@ def test_pause_and_skip_controls():
     chat.feed(message("!run", "me", is_owner=True))
     run_until_idle(cu)
     assert out.rendered == [2]
+
+
+def test_guess_the_number_game():
+    cu, chat, out = make_cu()
+    chat.secret_source = lambda: 42
+    assert chat.feed(message("!game", "host")) == "job"
+    for _ in range(8):
+        cu.tick("manual")
+    assert cu.state == "WAITING" and cu.job.kind == "guess"
+    for n, guess in enumerate([50, 25, 42]):
+        chat.feed(message(f"!guess {guess}", f"viewer{n}"))
+        for _ in range(40):
+            cu.tick("manual")
+            if cu.state in ("WAITING", "HALTED"):
+                break
+    run_until_idle(cu)
+    assert out.rendered == [0, 1, 42, 3]          # lower, higher, correct: 42, in 3 guesses
+    job = cu.jobs[-1]
+    assert job["kind"] == "guess" and job["inputs"] == [50, 25, 42] and job["correct"]
+
+
+def test_waiting_ticks_do_not_touch_memory():
+    cu, chat, out = make_cu()
+    chat.secret_source = lambda: 7
+    chat.feed(message("!game", "host"))
+    for _ in range(8):
+        cu.tick("manual")
+    assert cu.state == "WAITING"
+    before = len(cu.t.history())
+    for _ in range(5):
+        cu.tick("self")
+    assert len(cu.t.history()) == before          # no fetches while nobody has guessed
+
+
+def test_leftover_inputs_do_not_leak_into_next_game():
+    cu, chat, out = make_cu()
+    chat.secret_source = lambda: 9
+    chat.feed(message("!game", "host"))
+    chat.feed(message("!guess 9", "a"))
+    run_until_idle(cu)
+    chat.feed(message("!guess 9", "b"))            # typed after the game ended
+    chat.feed(message("!game", "host2"))
+    for _ in range(10):
+        cu.tick("manual")
+    assert cu.state == "WAITING" and cu.job_inputs == []
+    assert any(f.get("op") == "FLUSH" for f in cu.t.history())

@@ -46,6 +46,20 @@ Open <http://127.0.0.1:8000> and type `1+1` in twitch.tv/camhack26 chat, or in t
 
 `wikiclock`'s own UI can also drive it: `python -m wikiclock --ui --webhook http://127.0.0.1:8000/clock --trigger rising`.
 
+## Guess the number
+
+Type `!game` in Twitch chat, then guess with `!guess N`. Anyone can play, and guesses are taken in the order they arrive.
+
+- **The program:** `programs/guess.asm` (43 bytes). The secret (2–99) is written into its data byte when the game starts.
+- **The CPU's work:** it compares each guess with `SUB` on Google Maps and counts tries with `ADDI 1`.
+- **What Strava draws:**
+  - `1` means go higher.
+  - `0` means go lower.
+  - A win draws the secret, then the number of guesses. The dashboard labels these.
+- **Time:** about 12 instructions per guess, which is about 1–1.5 minutes on the live apps.
+- **Leftover inputs:** inputs typed before a job was queued are discarded when that job starts, so stray guesses don't carry over into the next game.
+- **The secret isn't hidden:** it's visible in the memory grid and in the Lichess game. Keep the dashboard off the stream if you don't want viewers to see it.
+
 ## How it follows the rules
 
 - **Registers live in memory**, at `A = 0x2D`, `PC = 0x2E` and `FLAGS = 0x2F` (architecture.md §1). The CU only keeps control state, such as which job and which phase.

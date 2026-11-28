@@ -13,6 +13,7 @@ Two styles:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from cpu import assemble
 
@@ -24,9 +25,11 @@ class Job:
     id: int
     author: str
     text: str            # what the viewer typed
-    expression: Expression
+    expression: Expression | None
     asm: str
     image: bytes         # load at address 0, then run from PC = 0
+    kind: str = "expression"   # or "guess" for the guess-the-number game
+    input_mark: int = 0        # inputs that arrived before this job was queued aren't for it
 
     def expected(self) -> list[int]:
         """What a correct CPU outputs. Uses the reference emulator: for checking only."""
@@ -60,3 +63,16 @@ def compile_job(expr: Expression, job_id: int, author: str, text: str,
                 style: str = "immediate") -> Job:
     asm = to_asm(expr, style, title=f"job #{job_id} from {author}: {expr}")
     return Job(job_id, author, text, expr, asm, assemble(asm))
+
+
+GUESS_PROGRAM = Path(__file__).resolve().parents[1] / "programs" / "guess.asm"
+GUESS_HINTS = {1: "go higher", 0: "go lower"}   # Strava output codes; a win outputs secret, tries
+
+
+def compile_guess_game(job_id: int, author: str, text: str, secret: int) -> Job:
+    """The game program with the secret written into its data byte."""
+    if not 2 <= secret <= 99:
+        raise ValueError("secret must be 2..99 (0 and 1 are the hint codes)")
+    src = GUESS_PROGRAM.read_text(encoding="utf-8").replace(
+        "secret: .byte 42", f"secret: .byte {secret}")
+    return Job(job_id, author, text, None, src, assemble(src), kind="guess")

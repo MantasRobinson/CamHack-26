@@ -20,7 +20,7 @@ CONTROL_WORDS = {"run", "step", "pause", "reset", "skip"}
 
 _EXPR = re.compile(r"\d+(?:\s*[-+*/×x÷]\s*\d+)+")
 _TOKEN = re.compile(r"\d+|[-+*/×x÷]")
-_IN = re.compile(r"^!in\s+(\S+)$")
+_IN = re.compile(r"^!(?:in|guess)\s+(\S+)$")   # "!guess 42" is the game's alias for "!in 42"
 _CONTROL = re.compile(r"^!(\w+)$")
 
 
@@ -31,6 +31,11 @@ class Expression:
     def __str__(self) -> str:
         first, *rest = self.terms
         return str(first[1]) + "".join(f"{s}{n}" for s, n in rest)
+
+
+@dataclass(frozen=True)
+class StartGame:
+    """!game: start guess-the-number."""
 
 
 @dataclass(frozen=True)
@@ -48,7 +53,7 @@ class Rejected:
     reason: str
 
 
-Command = Expression | InputByte | Control | Rejected
+Command = Expression | InputByte | Control | StartGame | Rejected
 
 
 def _byte(tok: str) -> int | Rejected:
@@ -67,6 +72,8 @@ def parse(text: str) -> Command | None:
     if m := _IN.match(low):
         value = _byte(m.group(1))
         return value if isinstance(value, Rejected) else InputByte(value)
+    if low in ("!game", "!guessgame", "!newgame"):
+        return StartGame()
     if m := _CONTROL.match(low):
         word = m.group(1)
         return Control(word) if word in CONTROL_WORDS else Rejected(f"unknown command !{word}")

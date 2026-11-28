@@ -167,7 +167,7 @@
     <h2>Input (Twitch chat)</h2>
     <p class="hint">Messages typed here go through the same parser as Twitch chat, as the broadcaster.</p>
     <form class="chatbox" id="chatform">
-      <input type="text" id="chattext" placeholder="1+1 · what's 7 + 2 - 4? · !in 42 · !pause" autocomplete="off">
+      <input type="text" id="chattext" placeholder="1+1 · what's 7 + 2 - 4? · !game then !guess 50 · !in 42 · !pause" autocomplete="off">
       <button>Send</button>
     </form>
     <div class="scroll" style="max-height:240px"><table><tbody id="chatlog"></tbody></table></div>
@@ -311,19 +311,29 @@ function onFrame(f) {
     if (f.op === "WRITE") setCell(addr, parseInt(f.data, 16), "flash");
   }
   if (f.op === "JOB") {
-    curJob = {id: f.job_id, note: f.note, outs: []};
-    $("jobhead").innerHTML = `<div class="q">#${f.job_id} ${esc(f.note)}</div><div class="muted mono">${esc((f.asm || "").split("\n").filter(l => l.trim() && !l.trim().startsWith(";")).map(l => l.trim()).join(" · "))}</div>`;
+    curJob = {id: f.job_id, note: f.note, outs: [], kind: f.kind, guesses: []};
+    $("jobhead").innerHTML = `<div class="q">#${f.job_id} ${esc(f.note)}</div><div class="muted mono">${esc((f.asm || "").split("\n").map(l => l.split(";")[0].trim()).filter(Boolean).join(" · "))}</div>`;
     $("outs").innerHTML = "";
   }
   if (f.src === "STRAVA_GPU" && f.status === "done") {
     const url = f.info?.activity_url || f.info?.preview_url;
     const v = parseInt(f.data, 16);
-    $("outs").insertAdjacentHTML("beforeend", `<span class="out">${url ? `<a href="${esc(url)}" target="_blank">${v} ↗</a>` : v}</span>`);
+    const label = curJob?.kind === "guess" ? gameLabel(curJob, v) : String(v);
+    curJob?.outs.push(v);
+    $("outs").insertAdjacentHTML("beforeend", `<span class="out">${url ? `<a href="${esc(url)}" target="_blank">${esc(label)} ↗</a>` : esc(label)}</span>`);
   }
   if (f.op === "DONE" && f.result) addJob(f.result);
   if (f.src === "TWITCH_IN" && f.op === "LOG") addChat(f);
   if (["IMAGE","WRITE","READ","DONE","JOB"].includes(f.op)) renderMem();
   addLog(f);
+}
+// guess-the-number: 1 = go higher, 0 = go lower; a win outputs the secret, then the number of tries
+function gameLabel(job, v) {
+  const n = job.outs.length, prev = job.outs[n - 1];
+  if (prev !== undefined && prev > 1) return `took ${v} ${v === 1 ? "guess" : "guesses"}`;
+  if (v === 1) return "⬆ go higher";
+  if (v === 0) return "⬇ go lower";
+  return `🎉 correct: ${v}`;
 }
 function addChat(f) {
   const tr = document.createElement("tr");
@@ -332,10 +342,15 @@ function addChat(f) {
   while ($("chatlog").children.length > 200) $("chatlog").lastChild.remove();
 }
 function addJob(r) {
-  const outs = (r.outputs || []).map(o => (o.activity_url || o.preview_url) ? `<a class="out" href="${esc(o.activity_url || o.preview_url)}" target="_blank">${o.value}</a>` : `<span class="out">${o.value}</span>`).join(" ");
+  const g = {outs: []};
+  const outs = (r.outputs || []).map(o => {
+    const label = r.kind === "guess" ? gameLabel(g, o.value) : String(o.value); g.outs.push(o.value);
+    return (o.activity_url || o.preview_url) ? `<a class="out" href="${esc(o.activity_url || o.preview_url)}" target="_blank">${esc(label)}</a>` : `<span class="out">${esc(label)}</span>`;
+  }).join(" ");
+  const typed = r.kind === "guess" ? `${r.text} · guesses: ${(r.inputs || []).join(", ") || "none"}` : r.text;
   const status = r.status === "halted" ? (r.correct ? `<span class="ok">✓ done</span>` : `<span class="bad">✗ wrong</span>`) : `<span class="bad">${esc(r.status)}</span> <span class="muted">${esc(r.note)}</span>`;
   const tr = document.createElement("tr");
-  tr.innerHTML = `<td>${r.id}</td><td>${esc(r.author)}</td><td class="mono">${esc(r.text)}</td><td>${status}</td><td>${outs || '<span class="muted">none</span>'}</td><td class="mono muted">${esc(JSON.stringify(r.expected))}</td><td>${r.steps}</td>`;
+  tr.innerHTML = `<td>${r.id}</td><td>${esc(r.author)}</td><td class="mono">${esc(typed)}</td><td>${status}</td><td>${outs || '<span class="muted">none</span>'}</td><td class="mono muted">${esc(JSON.stringify(r.expected))}</td><td>${r.steps}</td>`;
   $("jobs").prepend(tr);
 }
 function rowMatches(f) {

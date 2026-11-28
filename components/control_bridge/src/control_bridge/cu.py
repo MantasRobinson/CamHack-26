@@ -98,6 +98,9 @@ class ControlUnit:
         try:
             if source == "self" and not self.busy_with_work():
                 return {"slipped": False, "halt": False, "idle": True}   # nothing to do: don't log it
+            if (self.state == "WAITING" and not self.chat.input_device.available()
+                    and self.chat.controls.empty()):
+                return {"slipped": False, "halt": False, "waiting": True}  # still no input: stay stalled
             self.cycle += 1
             self.t.emit(cycle_id=self.cycle, bus_type="CLK", src=SRC_FOR_CLOCK.get(source, source),
                         dst="N8N_CU", op="TICK", status="done", info=info or {}, sync_mode=self.sync_mode)
@@ -135,9 +138,14 @@ class ControlUnit:
                 self.state = "IDLE"
             return
         self.job, self.job_steps, self.job_outputs, self.job_inputs = job, 0, [], []
+        stale = self.chat.input_device.drain_before(job.input_mark)  # typed before this job: not for it
+        if stale:
+            self.t.emit(cycle_id=self.cycle, src="TWITCH_IN", dst="N8N_CU", op="FLUSH", phase="load",
+                        job_id=job.id, info={"stale": True},
+                        note=f"discarded {len(stale)} leftover input(s) from the last job: {stale}")
         self.state = "LOADING"
         self.t.emit(cycle_id=self.cycle, src="TWITCH_IN", dst="N8N_CU", op="JOB", phase="load",
-                    job_id=job.id, note=f"{job.author}: {job.text}", asm=job.asm,
+                    job_id=job.id, note=f"{job.author}: {job.text}", asm=job.asm, kind=job.kind,
                     image=[HEX[b] for b in job.image])
         try:
             if len(job.image) > MAX_PROGRAM_BYTES:
@@ -165,6 +173,7 @@ class ControlUnit:
         expected = _expected(job.image, self.job_inputs)  # a CHECK on the result, never used as output
         got = [o["value"] for o in self.job_outputs]
         record = {"id": job.id, "author": job.author, "text": job.text, "status": status,
+                  "kind": job.kind, "inputs": list(self.job_inputs),
                   "outputs": self.job_outputs, "expected": expected, "steps": self.job_steps,
                   "correct": status == "halted" and got == expected, "note": note}
         self.jobs.append(record)
@@ -200,7 +209,9 @@ class ControlUnit:
                     self.state = "WAITING"
                     self.t.emit(cycle_id=self.cycle, src="N8N_CU", dst="TWITCH_IN", op="STALL",
                                 phase="execute", job_id=self._job_id(),
-                                note="IN: waiting for '!in N' in Twitch chat (PC held)")
+                                note=("waiting for a guess: type '!guess N' in Twitch chat"
+                                      if self.job.kind == "guess" else
+                                      "IN: waiting for '!in N' in Twitch chat (PC held)"))
                     return
 
             # PC <- PC + 2 without arithmetic in the CU
@@ -268,6 +279,7 @@ class ControlUnit:
         return {"state": self.state, "paused": self.paused, "sync_mode": self.sync_mode,
                 "cycle": self.cycle, "slips": self.slips, "pc_via_alu": self.pc_via_alu,
                 "job": None if not self.job else {"id": self.job.id, "author": self.job.author,
+                                                  "kind": self.job.kind, "inputs": list(self.job_inputs),
                                                   "text": self.job.text, "asm": self.job.asm,
                                                   "steps": self.job_steps, "outputs": self.job_outputs},
                 "jobs": self.jobs[-30:], "current": self.current,

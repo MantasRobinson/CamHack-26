@@ -13,15 +13,17 @@ Out-of-sync handling done here:
 
 from __future__ import annotations
 
+import dataclasses
 import queue
+import random
 import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from .compiler import Job, compile_job
-from .parser import Control, Expression, InputByte, Rejected, parse
+from .compiler import Job, compile_guess_game, compile_job
+from .parser import Control, Expression, InputByte, Rejected, StartGame, parse
 
 
 @dataclass(frozen=True)
@@ -39,7 +41,9 @@ class InputFIFO:
     """The IN instruction's device: bytes from `!in N`, oldest first."""
 
     def __init__(self, maxsize: int = 32):
-        self._q: queue.Queue[int] = queue.Queue(maxsize)
+        self._q: queue.Queue[tuple[int, int]] = queue.Queue(maxsize)  # (arrival number, byte)
+        self._lock = threading.Lock()
+        self.pushed = 0   # arrival counter: lets a job tell which inputs were typed before it
 
     def available(self) -> bool:
         """The 'input ready' flag."""
@@ -47,17 +51,27 @@ class InputFIFO:
 
     def read(self, timeout: float | None = None) -> int:
         """Next byte; waits up to `timeout` seconds (None = forever). Raises queue.Empty."""
-        return self._q.get(timeout=timeout)
+        return self._q.get(timeout=timeout)[1]
 
     def push(self, value: int) -> bool:
-        try:
-            self._q.put_nowait(value)
+        with self._lock:
+            try:
+                self._q.put_nowait((self.pushed, value))
+            except queue.Full:
+                return False
+            self.pushed += 1
             return True
-        except queue.Full:
-            return False
 
     def __len__(self) -> int:
         return self._q.qsize()
+
+    def drain_before(self, mark: int) -> list[int]:
+        """Discard inputs that arrived before arrival number `mark` (typed for an earlier job)."""
+        out = []
+        with self._lock:
+            while not self._q.empty() and self._q.queue[0][0] < mark:
+                out.append(self._q.get_nowait()[1])
+        return out
 
 
 class ChatInput:
@@ -85,6 +99,7 @@ class ChatInput:
         self._seen_set: set[str] = set()
         self._last_by_author: dict[str, float] = {}
         self._next_id = 1
+        self.secret_source = lambda: random.randint(2, 99)   # tests swap this for a fixed secret
         self._thread: threading.Thread | None = None
         self.stats = {"messages": 0, "jobs": 0, "inputs": 0, "controls": 0,
                       "rejected": 0, "duplicates": 0, "backlog": 0, "throttled": 0, "full": 0}
@@ -166,8 +181,14 @@ class ChatInput:
             self.log(f"[chat] {who}: input {cmd.value} (buffered: {len(self.input_device)}){lag_note}")
             return "input"
 
-        assert isinstance(cmd, Expression)
-        job = compile_job(cmd, self._next_id, who, msg.text, self.style)
+        mark = self.input_device.pushed   # inputs before this point belong to earlier jobs
+        if isinstance(cmd, StartGame):
+            # The secret comes from outside the computer, like a sensor reading; nothing is computed.
+            job = compile_guess_game(self._next_id, who, msg.text, self.secret_source())
+        else:
+            assert isinstance(cmd, Expression)
+            job = compile_job(cmd, self._next_id, who, msg.text, self.style)
+        job = dataclasses.replace(job, input_mark=mark)
         try:
             self.jobs.put_nowait(job)
         except queue.Full:
@@ -176,6 +197,6 @@ class ChatInput:
             return "full"
         self._next_id += 1
         self.stats["jobs"] += 1
-        self.log(f"[chat] {who}: {msg.text!r} -> job #{job.id} {cmd} "
+        self.log(f"[chat] {who}: {msg.text!r} -> job #{job.id} {'guess-the-number' if job.kind == 'guess' else cmd} "
                  f"({len(job.image)} bytes, queue {self.jobs.qsize()}){lag_note}")
         return "job"
