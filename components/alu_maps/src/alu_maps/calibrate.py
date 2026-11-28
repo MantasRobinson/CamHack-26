@@ -57,9 +57,9 @@ async def run(seed: int, n_random: int) -> int:
         for op, a, b in cases:
             await asyncio.sleep(max(0.0, last + interval - time.monotonic()))
             last = time.monotonic()
-            o_side = "W" if op == "ADD" else "E"
-            o, d = nl.point(o_side, a), nl.point("E", b)
-            row = {"op": op, "a": a, "b": b, "origin": [o_side, a], "destination": ["E", b]}
+            o_side, d_side = ("W", "E") if op == "ADD" else ("S", "S")
+            o, d = nl.point(o_side, a), nl.point(d_side, b)
+            row = {"op": op, "a": a, "b": b, "origin": [o_side, a], "destination": [d_side, b]}
             try:
                 r = await backend.read(0, o, d, sync=True)
                 row.update(

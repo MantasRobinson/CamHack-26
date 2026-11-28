@@ -71,7 +71,7 @@ class Timestamps(BaseModel):
 
 
 class Endpoint(BaseModel):
-    side: Literal["W", "E"]
+    side: Literal["W", "E", "S"]
     index: int
 
 

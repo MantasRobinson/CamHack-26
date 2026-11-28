@@ -3,14 +3,18 @@
 Supersedes v1 (waypoint, bit-serial design).
 
 The ALU is a number line on the Eyre Highway with zero at Border Village (P0, WA/SA border).
-`W[k]` and `E[k]` (k = 0..255) are points k units west and east of P0, measured along the road.
+`W[k]` and `E[k]` (k = 0..255, plus E[256]) are points k units west and east of P0, measured
+along the road in Google Maps. `S[k] = E[k + 1]` are the SUB/CMP points: a westbound route cannot
+stop at P0 (Google loops through Eucla, west of the WA border checkpoint), so SUB never uses it.
+Individual points may be moved up to 150 m off a junction or "Head toward" stretch; the moves are
+logged in `number_line.json` provenance.
 Google Maps measures a driving route between two points; our code only picks the points,
 reads the distance, and indexes one fixed decode table.
 
 | op        | route          | distance ≈            | sign                                      |
 |-----------|----------------|-----------------------|-------------------------------------------|
 | ADD(A, B) | `W[A]` → `E[B]` | `(A + B) · unit_m`    | —                                         |
-| SUB(A, B) | `E[A]` → `E[B]` | `\|A − B\| · unit_m`  | first maneuver "west" ⇒ A > B, "east" ⇒ A < B |
+| SUB(A, B) | `S[A]` → `S[B]` | `\|A − B\| · unit_m`  | first maneuver "west" ⇒ A > B, "east" ⇒ A < B |
 | CMP(A, B) | same as SUB    | same as SUB           | same as SUB                               |
 
 - Base URL: `http://localhost:8002` (env `ALU_PORT`). CORS for any localhost origin.
@@ -72,7 +76,7 @@ Errors never produce values.
 | `backend`                       | str           | `google` \| `osrm` \| `tape` \| `fake`                        |
 | `backend_label`                 | str           | human label; `"OSRM (not Google)"` for `osrm`                 |
 | `url`                           | str           | the Maps directions URL                                       |
-| `origin`, `destination`         | object        | `{"side": "W" \| "E", "index": 0..255}`                       |
+| `origin`, `destination`         | object        | `{"side": "W" \| "E" \| "S", "index": 0..255}` (ADD W→E, SUB/CMP S→S) |
 | `distance_m_a`                  | float         | exact metres, window A                                        |
 | `distance_m_b`                  | float \| null | exact metres, window B (null in ASYNC)                        |
 | `displayed_text`                | str           | distance as shown in the panel, e.g. `"197 km"`               |
@@ -108,7 +112,7 @@ the displayed text, in km. `null` per window until it has run; `{}` for backends
 ```json
 {"p0": [-31.64, 129.00], "p0_name": "Border Village", "unit_m": 1000,
  "time_zones": {"W": "Australia/Eucla", "E": "Australia/Adelaide"},
- "W": [[lat, lng], "... x256"], "E": [[lat, lng], "... x256"]}
+ "W": [[lat, lng], "... x256"], "E": [[lat, lng], "... x257"], "S": [[lat, lng], "... x256"]}
 ```
 
 ## `WS /ws`
@@ -132,8 +136,9 @@ Server to client only, messages `{"type", "data"}`:
 - **Second operand** travels in `data_b` (decided with the control-unit owner).
 - **SUB when A < B** returns the 8-bit two's complement, e.g. SUB 0x03 − 0x05 = 0xFE with N=1
   (decided; the ISA owner may revisit).
-- **Roads**: only `National Highway 1` (WA) and `National Highway A1` (SA) are accepted; anything
-  containing "Old Eyre" is rejected.
+- **Roads**: only `National Highway 1` (WA) and `National Highway A1` (SA) are accepted, and only
+  "Head …" then "Continue onto …" maneuvers (any turn is a detour: `ROUTE_REJECTED`). The Old Eyre
+  Highway is rejected as a road travelled; "Head toward Old Eyre Hwy" only names a landmark.
 - **Zero distance** (A == B, ADD 0+0) is units = 0 only when origin equals destination and Maps
   shows "Sorry, we could not calculate driving directions from 'X' to 'X'"; a timeout or blank
   panel is never 0.

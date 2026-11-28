@@ -47,11 +47,22 @@ class NumberLine:
     def __init__(self, doc: dict) -> None:
         self.doc = doc
         self.unit_m = float(doc["unit_m"])
-        self.points = {side: [tuple(p) for p in doc[side]] for side in "WE"}
-        self.where = {p: (side, k) for side in "WE" for k, p in enumerate(self.points[side])}
+        self.points = {side: [tuple(p) for p in doc[side]] for side in "WES"}
+        # Nominal signed position in units (east positive) of every point, for the fake backend.
+        offset = {"W": (-1, 0), "E": (1, 0), "S": (1, 1)}
+        self.position = {
+            p: offset[side][0] * k + offset[side][1]
+            for side in "WES"
+            for k, p in enumerate(self.points[side])
+        }
 
     def point(self, side: str, k: int) -> Point:
         return self.points[side][k]
+
+    def public(self) -> dict:
+        """The /number_line payload."""
+        keys = ("p0", "p0_name", "unit_m", "time_zones", "W", "E", "S")
+        return {k: self.doc[k] for k in keys}
 
 
 # ---------------------------------------------------------------- backends
@@ -152,12 +163,12 @@ class FakeBackend(Backend):
         self.calls = 0
 
     def _true(self, o: Point, d: Point) -> Reading:
-        (so, ko), (sd, kd) = self.nl.where[o], self.nl.where[d]
+        po, pd = self.nl.position[o], self.nl.position[d]
         url = maps_url(o, d)
         if same_point(o, d):
             return Reading(url, 0.0, "", "", [], False, True, 0)
-        pos = {"W": -1, "E": 1}
-        along = pos[sd] * kd - pos[so] * ko  # signed units, east positive
+        along = pd - po  # signed units, east positive
+        so, sd = ("W" if po < 0 else "E"), ("W" if pd < 0 else "E")
         u = self.nl.unit_m
         dist = abs(along) * u + self.rng.uniform(-self.noise_units, self.noise_units) * u
         dist = max(dist, 1.0)
@@ -165,9 +176,12 @@ class FakeBackend(Backend):
         road = "National Highway A1" if so == "E" and sd == "E" else "National Highway 1"
         roads = [road] if so == sd else ["National Highway 1", "National Highway A1"]
         shown = f"{dist / 1000:.1f} km" if dist < 100_000 else f"{dist / 1000:.0f} km"
+        first = f"Head {direction} on {roads[0] if direction == 'east' else roads[-1]}"
+        steps = [first] + [f"Continue onto {r}" for r in roads[1:]]
         return Reading(
-            url, float(round(dist)), shown, f"Head {direction} on {road}", roads, so != sd, False, 0
-        )
+            url, float(round(dist)), shown, first, roads, so != sd, False, 0,
+            raw={"maneuvers": steps},
+        )  # fmt: skip
 
     async def read(self, window: int, o: Point, d: Point, sync: bool) -> Reading:
         self.calls += 1
@@ -320,7 +334,7 @@ class MapsALU:
         a, b = index_of(req.data), index_of(req.data_b)
         if req.op == "ADD":
             return Endpoint(side="W", index=a), Endpoint(side="E", index=b)
-        return Endpoint(side="E", index=a), Endpoint(side="E", index=b)
+        return Endpoint(side="S", index=a), Endpoint(side="S", index=b)
 
     def frame(self, req: AluRequest, **kw) -> AluResponse:
         return AluResponse(

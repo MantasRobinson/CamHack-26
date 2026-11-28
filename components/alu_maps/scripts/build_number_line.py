@@ -139,7 +139,9 @@ async def google_correct(p0, place, clear, unit_m: float, n: int, cfg: dict, bcf
 
     from alu_maps.browser import MapsWindow
 
-    ks = [*range(25, n, 25), n - 1]
+    # E has one extra point: SUB/CMP use S[k] = E[k + 1] so they never stop at P0.
+    size = {"W": n, "E": n + 1}
+    ks_of = {side: [*range(25, n, 25), *range(n - 1, size[side])] for side in "WE"}
     knots = {side: ([0.0, (n - 1) * unit_m], [0.0, (n - 1) * unit_m]) for side in "WE"}
 
     def raw_chain(side: str, k: int) -> float:
@@ -167,6 +169,7 @@ async def google_correct(p0, place, clear, unit_m: float, n: int, cfg: dict, bcf
                 # P0->W[k] starts with a U-turn at the WA border checkpoint.
                 for side in "WE":
                     g, cs = [], []
+                    ks = ks_of[side]
                     for k in ks:
                         await asyncio.sleep(max(0.0, last + cfg["interval_s"] - time.monotonic()))
                         last = time.monotonic()
@@ -209,7 +212,7 @@ async def google_correct(p0, place, clear, unit_m: float, n: int, cfg: dict, bcf
                 raise RuntimeError(f"checkpoint residual {worst:.0f} m still above target")
         finally:
             await win.close()
-    chains = {side: [chain_of(side, k) for k in range(n)] for side in "WE"}
+    chains = {side: [chain_of(side, k) for k in range(size[side])] for side in "WE"}
     moved = [
         {"side": side, "k": k, "shift_m": round(c - raw_chain(side, k), 1)}
         for side in "WE"
@@ -248,7 +251,7 @@ def main() -> None:
         print(f"{len(junctions)} junctions; moved off junctions: {fix['moved']}")
         west = [place("W", c) for c in fix["W"]]
         east = [place("E", c) for c in fix["E"]]
-        for label, p in (("W[255]", west[-1]), ("E[255]", east[-1])):
+        for label, p in (("W[255]", west[-1]), ("E[256]", east[-1])):
             if not on_road(client, p):
                 raise RuntimeError(f"{label} {p} is not on the {ROAD}")
     caiguna_lng = cfg["caiguna"][1]
@@ -256,7 +259,7 @@ def main() -> None:
     if not west[-1][1] > caiguna_lng:
         raise RuntimeError(f"W[255] {west[-1]} is at or past Caiguna")
     if not east[-1][1] > p0[1]:
-        raise RuntimeError(f"E[255] {east[-1]} is not east of P0")
+        raise RuntimeError(f"E[256] {east[-1]} is not east of P0")
     doc = {
         "p0": [round(p0[0], 6), round(p0[1], 6)],
         "p0_name": "Border Village",
@@ -276,6 +279,10 @@ def main() -> None:
         },
         "W": west,
         "E": east,
+        # S[k] = E[k + 1]: SUB/CMP points. Westbound routes cannot stop at P0 (the loop west of
+        # the WA border checkpoint), so SUB never uses it. scripts/scan_number_line.py may move
+        # individual S points afterwards and logs it under provenance.scan.
+        "S": east[1:],
     }
     (ROOT / "number_line.json").write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
     print(f"P0 {doc['p0']}  W[255] {west[-1]}  E[255] {east[-1]}")

@@ -57,8 +57,8 @@ def test_every_pair_decodes_with_noise(op):
     fake = FakeBackend(NL, noise_units=0.2, delay_s=(0.0, 0.0), seed=7)
     for a in range(256):
         for b in range(256):
-            o = NL.point("W" if op == "ADD" else "E", a)
-            d = NL.point("E", b)
+            o = NL.point("W" if op == "ADD" else "S", a)
+            d = NL.point("E" if op == "ADD" else "S", b)
             row, _, _ = decode(op, fake._true(o, d), NL.unit_m)
             data, z, n, c = expected(op, a, b)
             assert (row["data"], row["Z"], row["N"], row["C"]) == (hx(data), z, n, c), (a, b)
