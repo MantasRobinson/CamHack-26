@@ -166,24 +166,32 @@ Fetch-Decode-Execute Pipeline (Per Clock Edge):
 3. **Decode:** Route via n8n Switch node based on the 4-bit opcode (0x0–0xF).
 4. **Execute & Writeback:** Dispatch operands to Maps ALU, Spotify RAM, Lichess Disk, or Strava GPU according to the opcode table.
 
-### 4.3 Arithmetic Logic Unit (ALU) — Google Maps Routes API (OSRM Backup)
+### 4.3 Arithmetic Logic Unit (ALU) — Google Maps (MAPS_ALU)
 
-- **Protocol:** HTTPS POST to Google Maps Routes API (`https://routes.googleapis.com/directions/v2:computeRoutes`) or self-hosted/public OSRM (`GET /route/v1/driving/{lon1},{lat1};{lon2},{lat2}?steps=true`).
+- **Protocol:** `POST http://localhost:8002/alu` with the canonical bus frame plus `data_b` (second operand). Full contract: [interfaces/alu.md](interfaces/alu.md). Implementation: [components/alu_maps](../components/alu_maps/).
+- **How it computes:** the ALU drives two headed Google Maps browser windows. Google's own driving distance is the arithmetic; glue code only picks coordinates and indexes fixed decode tables.
 
-How Zero-Computation General-Purpose Math Works (Bipolar Straight-Road Coordinate Axis):
+Number line on the Eyre Highway (1 unit = 1 km, zero P0 at the WA/SA border beside Border Village, about 65 m inside WA):
 
-- Select a flat, dead-straight, intersection-free highway (e.g., Eyre Highway 90-Mile Straight, Australia).
-- Fix a static origin point `P[0]` at the midpoint and pre-compute two static coordinate lookup tables spaced at exact 100 m intervals (1 unit = 100 m, spanning 0–255 = 25.5 km in each direction):
-  - `W[0..255]`: Points `k * 100 m` West of `P[0]`.
-  - `E[0..255]`: Points `k * 100 m` East of `P[0]`.
-- **ADD(A, B):** Request driving route from `W[A]` to `E[B]`. Because the route passes straight through `P[0]`, the returned distance in hundreds of meters equals `A + B` with zero addition in glue code. Overflow (C flag) triggers if distance exceeds 25,500 m (255 units); result wraps modulo 256.
-- **SUB(A, B) & CMP(A, B):** Request driving route from `E[A]` to `E[B]`.
-  - Magnitude = `round(distance_meters / 100)`.
-  - Sign / Comparison (N and Z flags) comes directly from Google Maps' first turn-by-turn maneuver instruction:
-    - Distance == 0 m -> Z = 1, N = 0 (A == B)
-    - "Head west" (moving back toward origin) -> Z = 0, N = 0 (A > B)
-    - "Head east" (moving further east) -> Z = 0, N = 1 (A < B, borrow/negative)
-- **Timing & Desync Behavior:** Optional "Traffic Mode" substitutes live ETA minutes for distance, causing real-world congestion to introduce non-deterministic arithmetic drift.
+- `W[0..255]`: points k km west of P0 (UTC+8:45). `E[0..258]`: points k km east (SA time). `S[k] = E[k+3]` are the SUB/CMP points.
+- The points are placed by Google's own distances: OSRM supplies only the road shape, and Google checkpoints every 25 km agree to within 1 m.
+- **ADD(A, B):** driving route `W[A] → E[B]`. Distance = (A + B) km. The result wraps at 256, and C is set when the sum is above 255.
+- **SUB(A, B) / CMP(A, B):** route `S[A] → S[B]`. Distance = |A − B| km. The sign comes from Google's first maneuver: "Head west" means A > B, and "Head east" means A < B, which sets N; the result is the 8-bit two's complement. Zero (Z) is Google's "could not calculate directions" when origin = destination. CMP returns SUB's flags.
+  - SUB avoids P0 because westbound routes cannot stop there: Google loops 12 km through Eucla, west of the WA quarantine checkpoint.
+  - Where Google gives no compass heading ("Head toward Koonalda Rd"), SUB takes the sign from the reverse route.
+- **Reading Google honestly:**
+  - Exact metres come from Google's directions payload and must match the displayed km text, the request's coordinates and a 1 s stable reading.
+  - Routes on other roads, or with any turn (a detour), are rejected.
+  - A reading more than 0.3 unit from a whole number is AMBIGUOUS: retry once, then error. Errors never produce values.
+- **Sync behaviour:**
+  - SYNC: both windows load the route after `about:blank` and must agree, otherwise DESYNC and reload, up to 2 times. About 4–5 s per op.
+  - ASYNC: one window, no wait, about 0.6 s. Stale reads are flagged as `stale_suspected`.
+- **Measured accuracy (live):**
+  - 30/30 calibration routes are correct, worst error 5 m.
+  - 7/7 smoke cases are correct.
+  - SUB/CMP with both operands in the two "Head toward" stretches returns AMBIGUOUS, about 0.1% of pairs.
+- **Backups:** `--replay` serves recorded tapes when the Wi-Fi fails. `--osrm` is labelled "OSRM (not Google)". `--fake` is for dashboard work.
+- **Open question for the ISA owner:** [isa.md](isa.md) signals the SUB borrow in `C`, while this ALU signals A < B in `N` (and C = 0), as the opcode table above says. One of the two documents needs to change.
 
 ### 4.4 Hard Drive (Persistent Block Storage) — Lichess Bot API
 
