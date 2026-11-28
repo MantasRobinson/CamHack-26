@@ -305,3 +305,32 @@ def test_snake_8x8_toroidal_wrap_via_maps_alu():
     st = rig.m.get_state()
     assert st["outputs"] == ["0x1B", "0x13", "0x0B", "0x03", "0x3B", "0x03"]
     assert all(0x00 <= int(b, 16) <= 0x3F for b in st["outputs"])
+
+
+# ---- 6. tile16 encoding drives the teammates' GPU tile-map Snake (programs/snake.asm) --------
+
+
+def test_tile16_swipe_bytes_steer_the_gpu_snake():
+    from tools import snake_seed
+
+    svc = SwipeInputService(CaptureConfig(headless=True, encoding="tile16"))
+    for d, b in (("RIGHT", "0x01"), ("LEFT", "0xFF"), ("DOWN", "0x10"), ("UP", "0xF0")):
+        assert svc.enqueue_swipe(d)["data"] == b
+        assert svc.read_latch("ASYNC")[1]["data"] == b
+
+    mgr = SwipeCaptureManager(CaptureConfig(bbox=(0, 0, 1000, 800), split_x=500,
+                                            encoding="tile16", headless=True))
+    assert mgr.evaluate_drag(750, 500, 760, 350).byte == "0xF0"   # Reels drag up
+    assert mgr.evaluate_drag(200, 400, 340, 400).byte == "0x01"   # Tinder drag right
+
+    rig = Rig()
+    snake_seed.seed_mocks(rig.subs.vram, rig.subs.disk)
+    rig.load(load_words("snake"))
+    rig.subs.input = _SwipeServiceInputAdapter(svc)
+    svc.enqueue_swipe("RIGHT")
+    svc.enqueue_swipe("DOWN")
+    for _ in range(400):
+        if rig.ram("0x08") == "0xB6":
+            break
+        rig.step()
+    assert rig.ram("0x08") == "0xB6"   # right to 0xA6, then down one tile to 0xB6

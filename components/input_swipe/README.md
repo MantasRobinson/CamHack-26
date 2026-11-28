@@ -12,6 +12,15 @@ Place a split-screen browser side by side:
 
 > **Out-of-Sync Purity:** `input_swipe` contains zero game or coordinate arithmetic. It only classifies mouse-drag geometry and maps directions via static tables to 8-bit delta bytes. All coordinate addition and 8×8 grid wrap-around run inside `snake_swipe.asm` on `alu_maps`.
 
+## Direction encodings
+
+| --encoding | Board | RIGHT | LEFT | DOWN | UP | Program |
+|---|---|---|---|---|---|---|
+| `grid8` (default) | 8x8 | 0x01 | 0xFF | 0x08 | 0xF8 | `snake_swipe` |
+| `tile16` | 16x8 GPU tile map | 0x01 | 0xFF | 0x10 | 0xF0 | `snake` (team's Google Sheets snake) |
+
+For the team's `snake` run: `python -m components.input_swipe --encoding tile16`.
+
 ## HTTP Endpoints
 
 Drop-in compatible with `components/control_calendar/src/control_calendar/adapters/input.py` (`LiveInput`):

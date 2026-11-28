@@ -23,6 +23,7 @@ if __package__ in (None, ""):
         sys.path.insert(0, _THIS_DIR)
     from capture import (
         DIRECTION_TO_BYTE,
+    ENCODINGS,
         VALID_DIRECTIONS,
         CaptureConfig,
         DragEvent,
@@ -31,6 +32,7 @@ if __package__ in (None, ""):
 else:
     from .capture import (
         DIRECTION_TO_BYTE,
+    ENCODINGS,
         VALID_DIRECTIONS,
         CaptureConfig,
         DragEvent,
@@ -71,10 +73,11 @@ class SwipeInputService:
     ) -> None:
         self.config = config or CaptureConfig()
         self.default_sync_timeout_s = default_sync_timeout_s
+        self.byte_map = ENCODINGS[self.config.encoding]
         self._cond = threading.Condition()
         self._queue: deque[str] = deque(maxlen=max_queue)
         self._last_dir: str = "RIGHT"
-        self._last_data: str = DIRECTION_TO_BYTE["RIGHT"]
+        self._last_data: str = self.byte_map["RIGHT"]
         self._last_event: DragEvent | None = None
         self._last_diff_score: float | None = None
         self._recent_events: deque[dict[str, Any]] = deque(maxlen=20)
@@ -114,7 +117,7 @@ class SwipeInputService:
                 "BAD_DIRECTION",
                 f"direction must be one of {VALID_DIRECTIONS}, got {direction!r}",
             )
-        byte_val = DIRECTION_TO_BYTE[norm]
+        byte_val = self.byte_map[norm]
         with self._cond:
             if self._queue.maxlen is not None and len(self._queue) >= self._queue.maxlen:
                 raise SwipeInputError(409, "BUFFER_FULL", "Swipe input FIFO buffer is full")
@@ -170,7 +173,7 @@ class SwipeInputService:
         with self._cond:
             if self._queue:
                 direction = self._queue[0]
-                data = DIRECTION_TO_BYTE[direction]
+                data = self.byte_map[direction]
                 ready = True
             else:
                 direction = self._last_dir
@@ -199,7 +202,7 @@ class SwipeInputService:
             if mode == "ASYNC":
                 if self._queue:
                     direction = self._queue.popleft()
-                    data = DIRECTION_TO_BYTE[direction]
+                    data = self.byte_map[direction]
                     self._last_dir = direction
                     self._last_data = data
                     return 200, {
@@ -235,7 +238,7 @@ class SwipeInputService:
                     },
                 }
             direction = self._queue.popleft()
-            data = DIRECTION_TO_BYTE[direction]
+            data = self.byte_map[direction]
             self._last_dir = direction
             self._last_data = data
             return 200, {
@@ -491,6 +494,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=250,
         help="Milliseconds after mouse-up before taking after-drag snapshot",
     )
+    ap.add_argument(
+        "--encoding",
+        choices=sorted(ENCODINGS),
+        default="grid8",
+        help="Direction bytes: grid8 (8x8, UP=0xF8 DOWN=0x08) or tile16 (GPU snake, UP=0xF0 DOWN=0x10)",
+    )
     ap.add_argument("--sync-timeout", type=float, default=90.0, help="SYNC read timeout (seconds)")
     ap.add_argument(
         "--headless",
@@ -515,6 +524,7 @@ def main(argv: list[str] | None = None) -> int:
         visual_diff_threshold=args.visual_diff_threshold,
         after_snapshot_delay_s=max(0.0, args.after_delay_ms / 1000.0),
         headless=args.headless,
+        encoding=args.encoding,
     )
     service = SwipeInputService(cfg, default_sync_timeout_s=args.sync_timeout)
     app = create_app(service)

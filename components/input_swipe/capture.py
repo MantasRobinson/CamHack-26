@@ -26,6 +26,12 @@ DIRECTION_TO_BYTE: dict[str, str] = {
     "UP": "0xF8",
 }
 BYTE_TO_DIRECTION: dict[str, str] = {v: k for k, v in DIRECTION_TO_BYTE.items()}
+# Selectable direction-byte encodings (static tables). grid8 = 8x8 board (pos = y*8 + x);
+# tile16 = the GPU tile-map Snake (programs/snake.asm: 16 x 8 tiles, one tile down = +0x10).
+ENCODINGS: dict[str, dict[str, str]] = {
+    "grid8": DIRECTION_TO_BYTE,
+    "tile16": {"RIGHT": "0x01", "LEFT": "0xFF", "DOWN": "0x10", "UP": "0xF0"},
+}
 VALID_DIRECTIONS: tuple[str, ...] = ("UP", "DOWN", "LEFT", "RIGHT")
 
 
@@ -41,6 +47,7 @@ class CaptureConfig:
     visual_diff_threshold: float = 5.0
     after_snapshot_delay_s: float = 0.25
     headless: bool = False
+    encoding: str = "grid8"  # key of ENCODINGS
 
 
 @dataclass(slots=True)
@@ -74,6 +81,7 @@ def classify_drag(
     split_x_rel: int,
     min_drag_px: int = 80,
     axis_ratio: float = 1.5,
+    byte_map: dict[str, str] | None = None,
 ) -> DragEvent:
     """Classify a mouse-drag vector within the dual-pane region."""
     now_ms = int(time.time() * 1000)
@@ -138,7 +146,7 @@ def classify_drag(
             end_y=end_y,
             pane=pane,
             direction=direction,
-            byte=DIRECTION_TO_BYTE[direction],
+            byte=(byte_map or DIRECTION_TO_BYTE)[direction],
             accepted=True,
             timestamp_ms=now_ms,
         )
@@ -179,7 +187,7 @@ def classify_drag(
         end_y=end_y,
         pane=pane,
         direction=direction,
-        byte=DIRECTION_TO_BYTE[direction],
+        byte=(byte_map or DIRECTION_TO_BYTE)[direction],
         accepted=True,
         timestamp_ms=now_ms,
     )
@@ -243,6 +251,10 @@ class SwipeCaptureManager:
         self._capture_error: str | None = None
         self._press_state: tuple[int, int, str, Image.Image | None] | None = None
         self._region = _resolve_region(config)
+
+    @property
+    def byte_map(self) -> dict[str, str]:
+        return ENCODINGS[self.config.encoding]
 
     @property
     def capture_active(self) -> bool:
@@ -335,6 +347,7 @@ class SwipeCaptureManager:
             split_x_rel=self.split_x_rel,
             min_drag_px=self.config.min_drag_px,
             axis_ratio=self.config.axis_ratio,
+            byte_map=self.byte_map,
         )
         if before_img is not None and after_img is not None:
             event.diff_score = compute_visual_diff(before_img, after_img)
@@ -488,7 +501,7 @@ class SwipeCaptureManager:
         if len(queue_items) > 8:
             q_txt += f",+{len(queue_items) - 8}"
         status_line = (
-            f"LAST: {last_dir} ({DIRECTION_TO_BYTE.get(last_dir, '0x00')})  |  "
+            f"LAST: {last_dir} ({self.byte_map.get(last_dir, '0x00')})  |  "
             f"DIFF: {diff_txt}  |  FIFO[{len(queue_items)}]: [{q_txt}]"
         )
         draw.text((12, bar_y + 10), status_line, fill=(220, 230, 240), font=font)
