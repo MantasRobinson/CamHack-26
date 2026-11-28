@@ -7,6 +7,7 @@ Runs the stand-in control unit, its clock and the debug dashboard (http://127.0.
   --alu fake|URL       Google Maps ALU, e.g. http://127.0.0.1:8002          (default fake)
   --output fake|URL    Strava output, e.g. http://127.0.0.1:8006             (default fake)
   --disk none|lichess  save + load each program through the Lichess drive  (default none)
+  --gpu none|URL       also draw every OUT on the Sheets GPU, e.g. http://127.0.0.1:8007
   --clock self|wiki|manual
                        self: next tick as soon as the last finishes (self-timed)
                        wiki: one tick per rising edge of the live Wikipedia clock
@@ -46,7 +47,8 @@ def build_devices(args, log):
         if not token:
             raise SystemExit("--disk lichess needs LICHESS_TOKEN")
         disk = devices.LichessDisk(args.disk_state, token)
-    return mem, alu, out, disk
+    gpu = None if args.gpu == "none" else devices.GpuOutput(args.gpu)
+    return mem, alu, out, disk, gpu
 
 
 class Bridge:
@@ -59,9 +61,9 @@ class Bridge:
             source = TwitchSource(args.twitch, log=self._chat_log)
         self.chat = ChatInput(source, cooldown=args.cooldown_s, log=self._chat_log,
                               control_from="anyone" if args.anyone_controls else "owner")
-        mem, alu, out, disk = build_devices(args, self._chat_log)
+        mem, alu, out, disk, gpu = build_devices(args, self._chat_log)
         self.cu = ControlUnit(memory=mem, alu=alu, output=out, chat=self.chat, telemetry=self.t,
-                              disk=disk, sync_mode=args.sync, pc_via_alu=args.pc_via_alu)
+                              disk=disk, gpu=gpu, sync_mode=args.sync, pc_via_alu=args.pc_via_alu)
         self.clock_mode = args.clock
         self._stop = threading.Event()
 
@@ -235,6 +237,7 @@ def parse_args(argv=None):
     p.add_argument("--alu", default="fake")
     p.add_argument("--output", default="fake")
     p.add_argument("--disk", default="none", choices=["none", "lichess"])
+    p.add_argument("--gpu", default="none", help="gpu_sheets service, e.g. http://127.0.0.1:8007")
     p.add_argument("--disk-state", default=".chessdisk.json", help="chessdisk state file (study id)")
     p.add_argument("--clock", default="self", choices=["self", "wiki", "manual"])
     p.add_argument("--interval-s", type=float, default=0.3, help="gap between self-timed ticks")

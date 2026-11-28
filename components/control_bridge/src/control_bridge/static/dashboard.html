@@ -10,7 +10,7 @@
     --bg: #0f1115; --panel: #171a21; --panel2: #1d212a; --line: #2a2f3a; --text: #e6e8ee;
     --dim: #8a90a0; --accent: #7aa2ff; --ok: #4cc38a; --warn: #f2b84b; --err: #ff6b6b; --busy: #b48cff;
     --twitch: #a970ff; --lichess: #e8e8e8; --spotify: #1ed760; --maps: #4c8bf5; --strava: #fc5200;
-    --wiki: #c8ccd4; --cu: #ff9f43;
+    --wiki: #c8ccd4; --cu: #ff9f43; --sheets: #34a853;
     font-family: ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
   }
   * { box-sizing: border-box; }
@@ -35,7 +35,7 @@
   .span2 { grid-column: span 2; }
 
   /* pipeline */
-  .pipe { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; align-items: stretch; }
+  .pipe { display: grid; grid-template-columns: repeat(8, 1fr); gap: 8px; align-items: stretch; }
   .dev { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px; position: relative;
          border-top: 3px solid var(--c); transition: box-shadow .15s, transform .15s; min-width: 0; }
   .dev .name { font-weight: 700; font-size: 12px; } .dev .app { color: var(--c); font-size: 11px; font-weight: 600; }
@@ -206,9 +206,10 @@ const DEVICES = [
   {id: "SPOTIFY_RAM", app: "Spotify",     role: "memory",  c: "--spotify"},
   {id: "MAPS_ALU",    app: "Google Maps", role: "ALU",     c: "--maps"},
   {id: "STRAVA_GPU",  app: "Strava",      role: "output",  c: "--strava"},
+  {id: "GPU_SHEETS",  app: "Sheets + FPGA", role: "GPU",    c: "--sheets"},
 ];
 const CLOCK_ALIASES = {SELF_CLK: "WIKI_CLK", MANUAL_CLK: "WIKI_CLK"};
-const DEVLABEL = {MAPS_ALU: "alu", SPOTIFY_RAM: "memory", STRAVA_GPU: "output", LICHESS_HDD: "disk"};
+const DEVLABEL = {MAPS_ALU: "alu", SPOTIFY_RAM: "memory", STRAVA_GPU: "output", LICHESS_HDD: "disk", GPU_SHEETS: "gpu"};
 const OPS = {0x00:["HALT",0],0x01:["LOAD",1],0x02:["LOADI",1],0x03:["STORE",1],0x0F:["NOP",0],0x10:["ADD",1],
   0x11:["ADDI",1],0x12:["SUB",1],0x13:["SUBI",1],0x20:["JMP",1],0x21:["JZ",1],0x22:["JNZ",1],0x23:["JC",1],
   0x30:["IN",0],0x31:["OUT",0]};

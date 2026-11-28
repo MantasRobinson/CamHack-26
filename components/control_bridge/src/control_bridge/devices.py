@@ -275,3 +275,29 @@ class LichessDisk:
     def load(self) -> tuple[bytes, dict]:
         s = self.drive.read(self.sector)
         return s.payload, {"seq": s.seq, "url": self.store.url(self.sector)}
+
+
+# ---- GPU (gpu_sheets: Google Sheets VRAM, FPGA or emulator) ----------------------------
+
+class GpuOutput(_Http):
+    """Mirrors OUT onto the GPU: text -> PUTC, numbers -> PUTN + newline, then FLIP."""
+    bus = "GPU_SHEETS"
+
+    @property
+    def label(self) -> str:
+        return f"Sheets GPU ({self.url})"
+
+    def _cmd(self, op: str, args: list[int], sync_mode: str, cycle_id: int) -> dict:
+        body = self._call("POST", "/gpu", json={
+            "cycle_id": cycle_id, "bus_type": "DATA", "src": "N8N_CU", "dst": "GPU_SHEETS",
+            "op": op, "args": [HEX[a] for a in args], "sync_mode": sync_mode})
+        return body.get("gpu") or {}
+
+    def draw(self, value: int, *, glyph_set: str, sync_mode: str, cycle_id: int) -> dict:
+        if glyph_set == "ascii":
+            self._cmd("PUTC", [value], sync_mode, cycle_id)
+        else:
+            self._cmd("PUTN", [value], sync_mode, cycle_id)
+            self._cmd("PUTC", [10], sync_mode, cycle_id)
+        g = self._cmd("FLIP", [], sync_mode, cycle_id)
+        return {"replay": True, "frames": g.get("frames"), "sheet_url": g.get("sheet_url")}

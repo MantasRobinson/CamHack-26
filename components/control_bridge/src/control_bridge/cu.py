@@ -31,9 +31,10 @@ SRC_FOR_CLOCK = {"wiki": "WIKI_CLK", "self": "SELF_CLK", "manual": "MANUAL_CLK",
 
 
 class ControlUnit:
-    def __init__(self, *, memory, alu, output, chat, telemetry: Telemetry, disk=None,
+    def __init__(self, *, memory, alu, output, chat, telemetry: Telemetry, disk=None, gpu=None,
                  sync_mode: str = "SYNC", pc_via_alu: bool = False, max_steps_per_job: int = 500):
         self.mem, self.alu, self.out, self.chat, self.disk = memory, alu, output, chat, disk
+        self.gpu = gpu
         self.t = telemetry
         self.sync_mode = sync_mode
         self.pc_via_alu = pc_via_alu
@@ -275,6 +276,13 @@ class ControlUnit:
             self.job_outputs.append({"value": value, "hex": HEX[value], **{
                 k: info.get(k) for k in ("activity_url", "preview_url", "replay", "flushed", "text",
                                          "text_buffer")}})
+            if self.gpu is not None:   # optional display: a GPU problem doesn't fault the job
+                try:
+                    self._bus("GPU_SHEETS", "DRAW", lambda: self.gpu.draw(
+                        value, glyph_set=glyph_set, sync_mode=self.sync_mode, cycle_id=self.cycle),
+                        data=HEX[value], phase="output")
+                except DeviceError:
+                    pass
         # NOP: nothing
 
     # ---- for the dashboard -------------------------------------------------------------
@@ -289,7 +297,8 @@ class ControlUnit:
                 "queue": {"jobs": self.chat.jobs.qsize(), "inputs": len(self.chat.input_device)},
                 "chat_stats": self.chat.stats,
                 "devices": {"memory": self.mem.label, "alu": self.alu.label, "output": self.out.label,
-                            "disk": self.disk.label if self.disk else "not used"},
+                            "disk": self.disk.label if self.disk else "not used",
+                            "gpu": self.gpu.label if self.gpu else "not used"},
                 "registers_at": {"A": HEX[A_ADDR], "PC": HEX[PC_ADDR], "FLAGS": HEX[FLAGS_ADDR]},
                 "time_ms": now_ms()}
 

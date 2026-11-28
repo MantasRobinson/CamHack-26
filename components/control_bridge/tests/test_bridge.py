@@ -181,3 +181,27 @@ def test_print_rejects_bad_text():
     assert isinstance(parse("!print " + "x" * 26), Rejected)
     assert isinstance(parse("!print héllo"), Rejected)
     assert isinstance(parse("!print"), Rejected)
+
+
+def test_out_is_mirrored_on_the_sheets_gpu():
+    import threading
+    from http.server import ThreadingHTTPServer
+    sys.path.insert(0, str(REPO / "components" / "gpu_sheets" / "src"))
+    from gpu_sheets.gpu import GpuEmulator
+    from gpu_sheets.service import GpuService, make_handler
+    from gpu_sheets.sheets import MemorySheet
+
+    sheet = MemorySheet()
+    svc = GpuService(sheet, GpuEmulator(), poll_s=0.01, log=lambda *a: None)
+    svc.start()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(svc))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    cu, chat, out = make_cu(gpu=devices.GpuOutput(f"http://127.0.0.1:{srv.server_address[1]}"))
+    chat.feed(message("!print HI", "v"))
+    chat.feed(message("6+1", "w"))
+    run_until_idle(cu)
+    ops = [r[1] for r in sheet.rows[1:]]
+    assert ops == ["PUTC", "FLIP", "PUTC", "FLIP", "PUTC", "FLIP", "PUTN", "PUTC", "FLIP"]
+    assert all(r[3] == "done" for r in sheet.rows[1:]) and svc.gpu.frames == 4
+    assert sum(1 for row in sheet.vram for c in row if c) > 0     # "HI" and "7" are on screen
+    srv.shutdown()
