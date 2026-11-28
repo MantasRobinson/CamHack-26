@@ -135,8 +135,9 @@ async def google_correct(p0, place, clear, unit_m: float, n: int, cfg: dict, bcf
     place(side, chain_m) -> [lat, lng]; clear(side, chain_m) moves a chainage off junctions.
     Returns {side: chainages, "checkpoints": [...], "worst_m": float}.
     """
-    from alu_maps.browser import MapsWindow
     from playwright.async_api import async_playwright
+
+    from alu_maps.browser import MapsWindow
 
     ks = [*range(25, n, 25), n - 1]
     knots = {side: ([0.0, (n - 1) * unit_m], [0.0, (n - 1) * unit_m]) for side in "WE"}
