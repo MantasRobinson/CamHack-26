@@ -22,7 +22,7 @@
 ## Git
 
 - `main` holds only shared scaffolding and merged, working components. No component work directly on main.
-- Branches: `feat/<COMPONENT>` in capitals: `feat/ALU`, `feat/CLOCK`, `feat/CONTROL`, `feat/MEMORY`,
+- Branches: `feat/<COMPONENT>` in capitals: `feat/ALU`, `feat/CLOCK`, `feat/control-unit`, `feat/MEMORY`,
   `feat/DISK`, `feat/INPUT`, `feat/OUTPUT`. Fixes: `fix/<COMPONENT>-<short-slug>`.
 - A component branch edits only `components/<name>/` and `docs/interfaces/<name>.md`.
   Anything else goes in a separate small PR to main.
@@ -37,7 +37,7 @@
 | Bus name | Folder |
 |----------|--------|
 | `WIKI_CLK` | `clock_wikipedia` |
-| `N8N_CU` | `control_n8n` |
+| `GCAL_CU` | `control_calendar` |
 | `SPOTIFY_ROM`, `SPOTIFY_RAM` | `memory_spotify` |
 | `MAPS_ALU` | `alu_maps` |
 | `LICHESS_HDD` | `disk_lichess` |
@@ -56,11 +56,11 @@ Applies to every component that runs a service.
 
 - HTTP on localhost. Ports:
 
-  | control (n8n) | clock | alu  | memory | disk | input | output | telemetry relay |
-  |---------------|-------|------|--------|------|-------|--------|-----------------|
-  | 5678          | 8001  | 8002 | 8003   | 8004 | 8005  | 8006   | 8080            |
+  | control (Calendar) | clock | alu  | memory | disk | input | output |
+  |--------------------|-------|------|--------|------|-------|--------|
+  | 8000               | 8001  | 8002 | 8003   | 8004 | 8005  | 8006   |
 
-- The telemetry relay serves `ws://localhost:8080/telemetry` (owner: Gareth, with n8n).
+- The control unit serves the dashboard and its telemetry stream (`ws://localhost:8000/ws`).
 
 - `GET /health` is required.
 - Bus endpoints use the canonical bus frame ([architecture.md](docs/architecture.md) section 3) plus:

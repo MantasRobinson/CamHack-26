@@ -57,14 +57,14 @@ Our code only moves data between apps and never computes: the real work happens 
 | Role | App | Folder | Branch | Port | Owner |
 |------|-----|--------|--------|------|-------|
 | Clock | Wikipedia | [clock_wikipedia](components/clock_wikipedia/) | `feat/CLOCK` | 8001 | TBD |
-| Control unit | n8n | [control_n8n](components/control_n8n/) | `feat/CONTROL` | 5678 | TBD |
+| Control unit | Google Calendar (`GCAL_CU`) | [control_calendar](components/control_calendar/) | `feat/control-unit` | 8000 | Gareth |
 | ALU | Google Maps | [alu_maps](components/alu_maps/) | `feat/ALU` | 8002 | TBD |
 | Memory | Spotify | [memory_spotify](components/memory_spotify/) | `feat/MEMORY` | 8003 | TBD |
 | Hard drive | Lichess | [disk_lichess](components/disk_lichess/) | `feat/DISK` | 8004 | TBD |
 | Input | YouTube livestream | [input_youtube](components/input_youtube/) | `feat/INPUT` | 8005 | TBD |
 | Input | Barcode | [input_barcode](components/input_barcode/) | `feat/INPUT` | 8005 | TBD |
 | Output | Strava | [output_strava](components/output_strava/) | `feat/OUTPUT` | 8006 | TBD |
-| Telemetry relay | — | — | — | 8080 (`ws://localhost:8080/telemetry`) | Gareth (with n8n) |
+| Dashboard + telemetry | served by the control unit | [control_calendar](components/control_calendar/) | `feat/control-unit` | 8000 (`ws://localhost:8000/ws`) | Gareth |
 
 See [CONVENTIONS.md](CONVENTIONS.md) before contributing, and [docs/architecture.md](docs/architecture.md).
 
