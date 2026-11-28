@@ -202,7 +202,7 @@ class SpotifyTokenManager:
 class AsyncRateLimiter:
     """Shared async rate limiter enforcing minimum spacing between live API calls."""
 
-    def __init__(self, min_interval_ms: int = 1200) -> None:
+    def __init__(self, min_interval_ms: int = 350) -> None:
         self._min_interval_s = max(0.0, min_interval_ms / 1000.0)
         self._lock = asyncio.Lock()
         self._last_call: float = 0.0
@@ -216,6 +216,82 @@ class AsyncRateLimiter:
             if self._last_call > 0 and elapsed < self._min_interval_s:
                 await asyncio.sleep(self._min_interval_s - elapsed)
             self._last_call = time.monotonic()
+
+
+class QuotaTracker:
+    """Tracks rolling 24h Spotify API calls and 429 Retry-After cooldown locally."""
+
+    WINDOW_S = 86400.0
+
+    def __init__(self, budget_24h: int = 1000, state_path: Path | None = None) -> None:
+        self.budget_24h = max(1, int(budget_24h))
+        self._state_path = state_path
+        self._timestamps: list[float] = []
+        self._cooldown_until: float = 0.0
+        self._load()
+
+    def _load(self) -> None:
+        if not self._state_path or not self._state_path.is_file():
+            return
+        try:
+            data = json.loads(self._state_path.read_text(encoding="utf-8"))
+            now = time.time()
+            cutoff = now - self.WINDOW_S
+            self._timestamps = [
+                float(ts) for ts in data.get("timestamps", []) if float(ts) >= cutoff
+            ]
+            cooldown_until = float(data.get("cooldown_until", 0.0))
+            if cooldown_until > now:
+                self._cooldown_until = cooldown_until
+        except Exception:
+            pass
+
+    def _save(self) -> None:
+        if not self._state_path:
+            return
+        try:
+            payload = {
+                "timestamps": self._timestamps,
+                "cooldown_until": self._cooldown_until,
+            }
+            self._state_path.write_text(json.dumps(payload), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _prune(self, now: float) -> None:
+        cutoff = now - self.WINDOW_S
+        if self._timestamps and self._timestamps[0] < cutoff:
+            self._timestamps = [ts for ts in self._timestamps if ts >= cutoff]
+
+    def record_call(self) -> None:
+        now = time.time()
+        self._prune(now)
+        self._timestamps.append(now)
+        self._save()
+
+    def record_429(self, retry_after_s: float) -> None:
+        now = time.time()
+        self._cooldown_until = max(self._cooldown_until, now + max(1.0, float(retry_after_s)))
+        self._save()
+
+    def snapshot(self) -> dict[str, Any]:
+        now = time.time()
+        self._prune(now)
+        calls_24h = len(self._timestamps)
+        min_cutoff = now - 60.0
+        calls_last_min = sum(1 for ts in self._timestamps if ts >= min_cutoff)
+        remaining_est = max(0, self.budget_24h - calls_24h)
+        pct_remaining = round((remaining_est / self.budget_24h) * 100.0, 1)
+        retry_after_s = max(0, int(self._cooldown_until - now))
+        return {
+            "calls_24h": calls_24h,
+            "budget_24h": self.budget_24h,
+            "remaining_est": remaining_est,
+            "pct_remaining": pct_remaining,
+            "calls_last_min": calls_last_min,
+            "retry_after_s": retry_after_s,
+            "estimated": True,
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -299,7 +375,7 @@ class ServiceConfig:
     bank_size: int = 48
     mock_mode: bool = False
     sync_mode: str = "SYNC"
-    min_request_interval_ms: int = 1200
+    min_request_interval_ms: int = 350
     mock_cdn_lag_ms: int = 150
     listen_cooldown_s: float = 3.0
     telemetry_url: str = "http://localhost:8080/emit"
@@ -310,7 +386,9 @@ class ServiceConfig:
     client_secret: str = ""
     refresh_token: str = ""
     barrier_poll_interval_s: float = 0.25
-    barrier_max_polls: int = 8
+    barrier_max_polls: int = 4
+    daily_quota_budget: int = 1000
+    quota_state_path: str = ""
 
     @classmethod
     def from_env(cls) -> "ServiceConfig":
@@ -327,12 +405,17 @@ class ServiceConfig:
         if sync_mode not in {"SYNC", "ASYNC"}:
             sync_mode = "SYNC"
 
+        mock_mode = _env_bool("MOCK_MODE", False)
+        quota_state_path = (
+            "" if mock_mode else str(Path(__file__).with_name(".spotify_quota.json"))
+        )
+
         return cls(
             memory_layout=layout,
             bank_size=bank_size,
-            mock_mode=_env_bool("MOCK_MODE", False),
+            mock_mode=mock_mode,
             sync_mode=sync_mode,
-            min_request_interval_ms=int(os.environ.get("MIN_REQUEST_INTERVAL_MS", "1200")),
+            min_request_interval_ms=int(os.environ.get("MIN_REQUEST_INTERVAL_MS", "350")),
             mock_cdn_lag_ms=int(os.environ.get("MOCK_CDN_LAG_MS", "150")),
             listen_cooldown_s=float(os.environ.get("LISTEN_COOLDOWN_S", "3.0")),
             telemetry_url=os.environ.get("TELEMETRY_URL", "http://localhost:8080/emit").strip(),
@@ -342,6 +425,8 @@ class ServiceConfig:
             client_id=os.environ.get("SPOTIFY_CLIENT_ID", "").strip(),
             client_secret=os.environ.get("SPOTIFY_CLIENT_SECRET", "").strip(),
             refresh_token=os.environ.get("SPOTIFY_REFRESH_TOKEN", "").strip(),
+            daily_quota_budget=int(os.environ.get("SPOTIFY_DAILY_QUOTA_BUDGET", "1000")),
+            quota_state_path=quota_state_path,
         )
 
 
@@ -363,6 +448,10 @@ class SpotifyMemoryService:
         self._owns_client = http_client is None
         self._http = http_client or httpx.AsyncClient(timeout=20.0)
         self._rate_limiter = AsyncRateLimiter(config.min_request_interval_ms)
+        self._quota = QuotaTracker(
+            budget_24h=config.daily_quota_budget,
+            state_path=Path(config.quota_state_path) if config.quota_state_path else None,
+        )
         self._token_manager = SpotifyTokenManager(
             client_id=config.client_id,
             client_secret=config.client_secret,
@@ -383,6 +472,11 @@ class SpotifyMemoryService:
         }
         self._last_written_snap: dict[str, str | None] = {"ram": None, "ram1": None, "rom": None}
         self._last_known_tracks: dict[str, list[str] | None] = {
+            "ram": None,
+            "ram1": None,
+            "rom": None,
+        }
+        self._cached_snap_tracks: dict[str, tuple[str, list[str]] | None] = {
             "ram": None,
             "ram1": None,
             "rom": None,
@@ -557,6 +651,7 @@ class SpotifyMemoryService:
         for attempt in range(4):
             await self._rate_limiter.wait()
             token = await self._token_manager.get_token(force_refresh=refreshed_on_401)
+            self._quota.record_call()
             resp = await self._http.request(
                 method,
                 url,
@@ -573,14 +668,15 @@ class SpotifyMemoryService:
 
             if resp.status_code == 429:
                 body_text = resp.text or ""
-                if "QUOTA_EXCEEDED" in body_text.upper():
-                    self._trigger_quota_failover()
-                    raise _QuotaExceededFailover()
                 retry_raw = resp.headers.get("Retry-After", "1")
                 try:
                     delay_s = max(0.1, float(retry_raw))
                 except ValueError:
                     delay_s = 1.0
+                self._quota.record_429(delay_s)
+                if "QUOTA_EXCEEDED" in body_text.upper():
+                    self._trigger_quota_failover()
+                    raise _QuotaExceededFailover()
                 if attempt < 3:
                     await asyncio.sleep(delay_s)
                     continue
@@ -619,7 +715,21 @@ class SpotifyMemoryService:
                     }
         return uris
 
-    async def _get_bank_tracks(self, bank_key: str) -> tuple[list[str], str]:
+    async def _get_bank_snapshot_id(self, bank_key: str) -> str:
+        if self.using_mock:
+            _, snap = self._mock_banks[bank_key].get_tracks(self.sync_mode)
+            return snap
+        pid = self._playlist_id_for_key(bank_key)
+        resp = await self._spotify_request(
+            "GET",
+            f"/playlists/{pid}",
+            params={"fields": "snapshot_id"},
+        )
+        return str(resp.json().get("snapshot_id", ""))
+
+    async def _get_bank_tracks(
+        self, bank_key: str, *, need_snapshot: bool = True
+    ) -> tuple[list[str], str]:
         if self.using_mock:
             tracks, snap = self._mock_banks[bank_key].get_tracks(self.sync_mode)
             self._last_known_tracks[bank_key] = tracks
@@ -635,23 +745,34 @@ class SpotifyMemoryService:
             data = resp.json()
             uris = self._extract_item_uris(data)
             snap = data.get("snapshot_id")
-            if not snap:
-                meta_resp = await self._spotify_request(
-                    "GET",
-                    f"/playlists/{pid}",
-                    params={"fields": "snapshot_id"},
-                )
-                snap = meta_resp.json().get("snapshot_id", "")
+            if need_snapshot and not snap:
+                snap = await self._get_bank_snapshot_id(bank_key)
             expected = self.config.bank_size * 2
             if len(uris) < expected:
                 uris.extend([SPOTIFY_LUT[0]] * (expected - len(uris)))
             else:
                 uris = uris[:expected]
+            snap_str = str(snap or "")
             self._last_known_tracks[bank_key] = uris
-            return uris, str(snap)
+            if snap_str:
+                self._cached_snap_tracks[bank_key] = (snap_str, list(uris))
+            return uris, snap_str
         except _QuotaExceededFailover:
             tracks, snap = self._mock_banks[bank_key].get_tracks(self.sync_mode)
             return tracks, snap
+
+    async def _get_bank_tracks_for_dump(self, bank_key: str) -> tuple[list[str], str]:
+        if self.using_mock:
+            return await self._get_bank_tracks(bank_key)
+        try:
+            observed_snap = await self._get_bank_snapshot_id(bank_key)
+        except _QuotaExceededFailover:
+            tracks, snap = self._mock_banks[bank_key].get_tracks(self.sync_mode)
+            return tracks, snap
+        cached = self._cached_snap_tracks.get(bank_key)
+        if observed_snap and cached is not None and cached[0] == observed_snap:
+            return list(cached[1]), observed_snap
+        return await self._get_bank_tracks(bank_key)
 
     async def _put_bank_tracks(self, bank_key: str, tracks: list[str]) -> str:
         if self.using_mock:
@@ -671,10 +792,12 @@ class SpotifyMemoryService:
             new_snap = str(data.get("snapshot_id", ""))
             self._last_written_snap[bank_key] = new_snap or None
             self._last_known_tracks[bank_key] = list(tracks)
+            if new_snap:
+                self._cached_snap_tracks[bank_key] = (new_snap, list(tracks))
 
             if self.sync_mode == "SYNC" and new_snap:
                 for _ in range(self.config.barrier_max_polls):
-                    _, observed_snap = await self._get_bank_tracks(bank_key)
+                    observed_snap = await self._get_bank_snapshot_id(bank_key)
                     if observed_snap == new_snap:
                         break
                     await asyncio.sleep(self.config.barrier_poll_interval_s)
@@ -915,7 +1038,7 @@ class SpotifyMemoryService:
         new_hi, new_lo = BYTE_TO_TRACKS[value]
 
         async def _rmw() -> str:
-            tracks, _ = await self._get_bank_tracks(bank_key)
+            tracks, _ = await self._get_bank_tracks(bank_key, need_snapshot=False)
             if self.sync_mode == "ASYNC" and self.using_mock:
                 # Yield between GET and PUT so concurrent ASYNC writes can expose lost updates
                 await asyncio.sleep(0.01)
@@ -951,9 +1074,42 @@ class SpotifyMemoryService:
             "failover_mock": self.failover_mock,
         }
 
-    async def dump_bank(self, bank: Literal["ram", "rom"] = "ram") -> dict[str, Any]:
+    async def dump_bank(
+        self, bank: Literal["ram", "rom"] = "ram", *, cached: bool = False
+    ) -> dict[str, Any]:
         bank_key = self._effective_bank_key(bank)
-        tracks, snap = await self._get_bank_tracks(bank_key)
+        has_bank1 = bank_key == "ram" and bool(self.config.ram_bank1_playlist_id)
+
+        if cached and not self.using_mock:
+            t0 = self._last_known_tracks.get(bank_key)
+            t1 = self._last_known_tracks.get("ram1") if has_bank1 else None
+            if t0 is not None and (not has_bank1 or t1 is not None):
+                decoded = [
+                    self._decode_byte(t0[slot_hi], t0[slot_lo])
+                    for slot_hi, slot_lo in ADDR_TO_SLOTS[: self.config.bank_size]
+                ]
+                all_tracks = list(t0)
+                if has_bank1 and t1 is not None:
+                    decoded.extend(
+                        self._decode_byte(t1[slot_hi], t1[slot_lo])
+                        for slot_hi, slot_lo in ADDR_TO_SLOTS[: self.config.bank_size]
+                    )
+                    all_tracks.extend(t1)
+                return {
+                    "bank": bank_key,
+                    "bank_size": len(decoded),
+                    "bytes": decoded,
+                    "hex": [BYTE_TO_HEX[b] for b in decoded],
+                    "tracks": all_tracks,
+                    "snapshot_id": self._last_written_snap.get(bank_key) or "cached",
+                    "seq": self.seq,
+                    "stale_read": False,
+                    "stale_read_count": self.stale_read_count,
+                    "cached": True,
+                    "failover_mock": self.failover_mock,
+                }
+
+        tracks, snap = await self._get_bank_tracks_for_dump(bank_key)
         expected_snap = self._last_written_snap.get(bank_key)
         stale_read = expected_snap is not None and snap != expected_snap
 
@@ -963,8 +1119,8 @@ class SpotifyMemoryService:
         ]
         all_tracks = list(tracks)
 
-        if bank_key == "ram" and self.config.ram_bank1_playlist_id:
-            tracks1, snap1 = await self._get_bank_tracks("ram1")
+        if has_bank1:
+            tracks1, snap1 = await self._get_bank_tracks_for_dump("ram1")
             expected_snap1 = self._last_written_snap.get("ram1")
             if expected_snap1 is not None and snap1 != expected_snap1:
                 stale_read = True
@@ -987,6 +1143,7 @@ class SpotifyMemoryService:
             "seq": self.seq,
             "stale_read": stale_read,
             "stale_read_count": self.stale_read_count,
+            "cached": False,
             "failover_mock": self.failover_mock,
         }
 
@@ -1168,6 +1325,7 @@ def create_app(
             "snapshot_id": service._last_written_snap.get(ram_key),
             "stale_read_count": service.stale_read_count,
             "seq": service.seq,
+            "quota": service._quota.snapshot(),
         }
 
     @app.get("/player", response_class=HTMLResponse)
@@ -1205,8 +1363,11 @@ def create_app(
         return await service.flash_bytes(req.bytes, target=target)
 
     @app.get("/mem/dump")
-    async def mem_dump(bank: Literal["ram", "rom"] = Query("ram")) -> dict[str, Any]:
-        return await service.dump_bank(bank=bank)
+    async def mem_dump(
+        bank: Literal["ram", "rom"] = Query("ram"),
+        cached: bool = Query(False),
+    ) -> dict[str, Any]:
+        return await service.dump_bank(bank=bank, cached=cached)
 
     @app.get("/fetch/{pc}")
     async def fetch(pc: int) -> dict[str, Any]:

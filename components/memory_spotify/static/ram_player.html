@@ -6,14 +6,14 @@
   <title>OOS-8 Spotify RAM Visualizer &amp; Audio Player</title>
   <style>
     :root {
-      --bg: #0b0e14;
-      --panel: #121722;
-      --panel-2: #181f2e;
-      --border: #273147;
-      --text: #e6edf7;
-      --muted: #8b9bb4;
+      --bg: #080b11;
+      --panel: #101622;
+      --panel-2: #172032;
+      --border: #27344d;
+      --text: #eef3fb;
+      --muted: #8ea0bd;
       --accent: #1db954;
-      --accent-soft: rgba(29, 185, 84, 0.16);
+      --accent-soft: rgba(29, 185, 84, 0.18);
       --cyan: #38bdf8;
       --amber: #f59e0b;
       --red: #ef4444;
@@ -25,19 +25,22 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 20px;
-      background: radial-gradient(circle at top right, #13221a 0%, var(--bg) 42%);
+      padding: 18px;
+      background:
+        radial-gradient(circle at 85% 5%, rgba(29, 185, 84, 0.16) 0%, transparent 38%),
+        radial-gradient(circle at 12% 10%, rgba(56, 189, 248, 0.12) 0%, transparent 34%),
+        var(--bg);
       color: var(--text);
       font-family: var(--sans);
-      line-height: 1.4;
+      line-height: 1.38;
     }
 
     .container {
-      max-width: 1400px;
+      max-width: 1460px;
       margin: 0 auto;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 14px;
     }
 
     header {
@@ -46,10 +49,10 @@
       justify-content: space-between;
       align-items: center;
       gap: 12px;
-      padding: 16px 20px;
+      padding: 14px 18px;
       background: var(--panel);
       border: 1px solid var(--border);
-      border-radius: 12px;
+      border-radius: 14px;
     }
 
     .title-group h1 {
@@ -57,13 +60,14 @@
       font-size: 1.25rem;
       letter-spacing: 0.02em;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 10px;
     }
 
     .subtitle {
       margin: 4px 0 0;
-      font-size: 0.85rem;
+      font-size: 0.84rem;
       color: var(--muted);
     }
 
@@ -73,8 +77,8 @@
       gap: 6px;
       padding: 3px 10px;
       border-radius: 999px;
-      font-size: 0.75rem;
-      font-weight: 600;
+      font-size: 0.74rem;
+      font-weight: 700;
       font-family: var(--mono);
       background: var(--panel-2);
       border: 1px solid var(--border);
@@ -86,6 +90,172 @@
     .badge.warn { border-color: var(--amber); color: var(--amber); background: rgba(245, 158, 11, 0.14); }
     .badge.err { border-color: var(--red); color: var(--red); background: rgba(239, 68, 68, 0.14); }
 
+    /* Last-Write Spotlight Card */
+    .spotlight {
+      display: grid;
+      grid-template-columns: auto 1fr auto;
+      align-items: center;
+      gap: 18px;
+      padding: 14px 18px;
+      background: linear-gradient(120deg, #111b2a 0%, #101d1b 55%, #121722 100%);
+      border: 1px solid #2b425c;
+      border-radius: 14px;
+      transition: box-shadow 0.25s, border-color 0.25s;
+    }
+
+    .spotlight.pulse {
+      border-color: var(--accent);
+      box-shadow: 0 0 26px rgba(29, 185, 84, 0.28);
+    }
+
+    @media (max-width: 820px) {
+      .spotlight { grid-template-columns: 1fr; }
+    }
+
+    .spot-covers {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .spot-cover-box {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .spot-art {
+      width: 58px;
+      height: 58px;
+      border-radius: 10px;
+      object-fit: cover;
+      border: 2px solid var(--border);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+      background: var(--panel-2);
+    }
+
+    .spot-chip {
+      width: 58px;
+      height: 58px;
+      border-radius: 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--mono);
+      font-size: 1.25rem;
+      font-weight: 800;
+      color: #080b11;
+      border: 2px solid rgba(255, 255, 255, 0.18);
+    }
+
+    .spot-nib-tag {
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      color: var(--muted);
+    }
+
+    .spot-info {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .spot-headline {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 10px;
+      font-family: var(--mono);
+    }
+
+    .spot-label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    .spot-byte {
+      font-size: 1.35rem;
+      font-weight: 800;
+      color: var(--text);
+    }
+
+    .spot-tracks {
+      font-size: 0.84rem;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .led-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--muted);
+    }
+
+    .led-bit {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: #1e293b;
+      border: 1px solid #334155;
+      display: inline-block;
+      transition: background 0.15s, box-shadow 0.15s;
+    }
+
+    .led-bit.on {
+      background: var(--accent);
+      border-color: #86efac;
+      box-shadow: 0 0 8px rgba(34, 197, 94, 0.8);
+    }
+
+    .led-spacer { width: 5px; display: inline-block; }
+
+    /* Animated Equalizer Bars */
+    .eq-bars {
+      display: flex;
+      align-items: flex-end;
+      gap: 4px;
+      height: 44px;
+      padding: 6px 10px;
+      background: #080c14;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+
+    .eq-bar {
+      width: 6px;
+      height: 18%;
+      border-radius: 3px;
+      background: linear-gradient(to top, var(--accent), var(--cyan));
+      transition: height 0.18s ease;
+    }
+
+    .eq-bars.active .eq-bar {
+      animation: eqBounce 0.55s ease-in-out infinite alternate;
+    }
+
+    .eq-bars.active .eq-bar:nth-child(2) { animation-delay: 0.08s; }
+    .eq-bars.active .eq-bar:nth-child(3) { animation-delay: 0.16s; }
+    .eq-bars.active .eq-bar:nth-child(4) { animation-delay: 0.24s; }
+    .eq-bars.active .eq-bar:nth-child(5) { animation-delay: 0.12s; }
+    .eq-bars.active .eq-bar:nth-child(6) { animation-delay: 0.20s; }
+    .eq-bars.active .eq-bar:nth-child(7) { animation-delay: 0.04s; }
+    .eq-bars.active .eq-bar:nth-child(8) { animation-delay: 0.28s; }
+
+    @keyframes eqBounce {
+      0% { height: 20%; }
+      100% { height: 96%; }
+    }
+
     .controls-bar {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
@@ -95,12 +265,12 @@
     .card {
       background: var(--panel);
       border: 1px solid var(--border);
-      border-radius: 12px;
+      border-radius: 14px;
       padding: 14px 16px;
     }
 
     .card-title {
-      font-size: 0.75rem;
+      font-size: 0.74rem;
       text-transform: uppercase;
       letter-spacing: 0.08em;
       color: var(--muted);
@@ -111,25 +281,25 @@
     .stats-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px;
+      gap: 8px;
     }
 
     .stat {
       background: var(--panel-2);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 9px;
       padding: 8px 10px;
     }
 
     .stat-label {
-      font-size: 0.7rem;
+      font-size: 0.69rem;
       color: var(--muted);
       text-transform: uppercase;
     }
 
     .stat-value {
       font-family: var(--mono);
-      font-size: 1rem;
+      font-size: 0.98rem;
       font-weight: 700;
       margin-top: 2px;
       white-space: nowrap;
@@ -154,14 +324,14 @@
       border: 1px solid var(--border);
       background: var(--panel-2);
       color: var(--text);
-      padding: 8px 12px;
+      padding: 7px 12px;
       border-radius: 8px;
-      font-size: 0.82rem;
+      font-size: 0.81rem;
       font-weight: 600;
       transition: background 0.15s, border-color 0.15s, transform 0.08s;
     }
 
-    button:hover { border-color: #455678; background: #20293c; }
+    button:hover { border-color: #4b6188; background: #202b40; }
     button:active { transform: translateY(1px); }
     button.active {
       background: var(--accent-soft);
@@ -188,7 +358,7 @@
       justify-content: space-between;
       gap: 10px;
       margin-bottom: 8px;
-      font-size: 0.84rem;
+      font-size: 0.83rem;
     }
 
     .toggle-line:last-child { margin-bottom: 0; }
@@ -210,10 +380,10 @@
     .mem-grid {
       display: grid;
       grid-template-columns: repeat(8, minmax(0, 1fr));
-      gap: 8px;
+      gap: 9px;
     }
 
-    @media (max-width: 1150px) {
+    @media (max-width: 1200px) {
       .mem-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     }
     @media (max-width: 640px) {
@@ -223,45 +393,50 @@
     .cell {
       background: var(--panel-2);
       border: 1px solid var(--border);
-      border-radius: 10px;
+      border-radius: 12px;
       padding: 8px;
       cursor: pointer;
       display: flex;
       flex-direction: column;
       gap: 6px;
-      transition: border-color 0.15s, transform 0.1s, background 0.15s;
+      transition: border-color 0.16s, transform 0.12s, background 0.18s, box-shadow 0.18s;
       position: relative;
       overflow: hidden;
     }
 
     .cell:hover {
       border-color: var(--accent);
-      transform: translateY(-1px);
+      transform: translateY(-2px);
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.38);
     }
+
+    .cell:hover .art-pair img { transform: scale(1.07); }
 
     .cell.selected {
       border-color: var(--cyan);
-      box-shadow: 0 0 0 1px var(--cyan);
+      box-shadow: 0 0 0 1px var(--cyan), 0 0 14px rgba(56, 189, 248, 0.24);
     }
 
     .cell.nonzero {
-      background: #1a2335;
-      border-color: #334361;
+      background: linear-gradient(180deg, #1b273d 0%, #162033 100%);
+      border-color: #364b70;
     }
 
     .cell.flash {
-      animation: cellFlash 0.9s ease-out;
+      animation: cellFlash 1.05s ease-out;
     }
 
     @keyframes cellFlash {
       0% {
-        background: rgba(34, 197, 94, 0.42);
+        transform: scale(1.04);
+        background: rgba(34, 197, 94, 0.48);
         border-color: var(--flash);
-        box-shadow: 0 0 16px rgba(34, 197, 94, 0.5);
+        box-shadow: 0 0 22px rgba(34, 197, 94, 0.72);
       }
       100% {
-        background: #1a2335;
-        border-color: #334361;
+        transform: scale(1);
+        background: #172032;
+        border-color: #364b70;
         box-shadow: none;
       }
     }
@@ -269,68 +444,102 @@
     .cell-top {
       display: flex;
       justify-content: space-between;
-      align-items: baseline;
+      align-items: center;
       font-family: var(--mono);
     }
 
     .cell-addr {
-      font-size: 0.72rem;
+      font-size: 0.71rem;
       color: var(--muted);
     }
 
     .cell-hex {
-      font-size: 1rem;
-      font-weight: 700;
+      font-size: 0.98rem;
+      font-weight: 800;
       color: var(--text);
     }
 
-    .cell-dec {
-      font-family: var(--mono);
-      font-size: 0.72rem;
-      color: var(--cyan);
+    .cell-sub {
       display: flex;
       justify-content: space-between;
+      align-items: center;
+      font-family: var(--mono);
+      font-size: 0.67rem;
+      color: var(--cyan);
     }
 
-    .nibble-pair {
+    .op-pill {
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 0.62rem;
+      font-weight: 700;
+      background: rgba(56, 189, 248, 0.16);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+
+    .cell-leds {
+      display: flex;
+      justify-content: space-between;
+      gap: 2px;
+      padding: 2px 0;
+    }
+
+    .cell-led {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #0d1320;
+      border: 1px solid #2a3752;
+    }
+
+    .cell-led.on {
+      background: var(--accent);
+      border-color: #86efac;
+      box-shadow: 0 0 5px rgba(34, 197, 94, 0.85);
+    }
+
+    .art-pair {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 5px;
+    }
+
+    .art-slot {
       display: flex;
       flex-direction: column;
-      gap: 4px;
-    }
-
-    .nibble-row {
-      display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 2px;
       min-width: 0;
     }
 
-    .cover {
-      width: 18px;
-      height: 18px;
-      border-radius: 4px;
+    .art-slot img {
+      width: 34px;
+      height: 34px;
+      border-radius: 6px;
       object-fit: cover;
-      flex-shrink: 0;
       border: 1px solid var(--border);
+      transition: transform 0.15s;
     }
 
-    .cover-chip {
-      width: 18px;
-      height: 18px;
-      border-radius: 4px;
-      flex-shrink: 0;
+    .art-chip {
+      width: 34px;
+      height: 34px;
+      border-radius: 6px;
       display: inline-flex;
       align-items: center;
       justify-content: center;
       font-family: var(--mono);
-      font-size: 0.65rem;
-      font-weight: 700;
-      color: #0b0e14;
+      font-size: 0.78rem;
+      font-weight: 800;
+      color: #080b11;
     }
 
-    .nibble-name {
-      font-size: 0.69rem;
+    .art-caption {
+      width: 100%;
+      font-size: 0.63rem;
       color: var(--muted);
+      text-align: center;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -338,7 +547,7 @@
 
     .bottom-grid {
       display: grid;
-      grid-template-columns: 1.4fr 1fr;
+      grid-template-columns: 1.45fr 1fr;
       gap: 12px;
     }
 
@@ -348,8 +557,8 @@
 
     .lut-strip {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-      gap: 6px;
+      grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+      gap: 7px;
     }
 
     .lut-item {
@@ -359,16 +568,31 @@
       padding: 6px 8px;
       background: var(--panel-2);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 9px;
       min-width: 0;
     }
 
-    .lut-hex {
-      font-family: var(--mono);
-      font-size: 0.74rem;
-      font-weight: 700;
-      color: var(--accent);
+    .lut-cover {
+      width: 34px;
+      height: 34px;
+      border-radius: 6px;
+      object-fit: cover;
       flex-shrink: 0;
+      border: 1px solid var(--border);
+    }
+
+    .lut-chip {
+      width: 34px;
+      height: 34px;
+      border-radius: 6px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      font-weight: 800;
+      color: #080b11;
     }
 
     .lut-meta {
@@ -378,7 +602,8 @@
     }
 
     .lut-title {
-      font-size: 0.73rem;
+      font-size: 0.74rem;
+      font-weight: 600;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -394,12 +619,12 @@
 
     .log-box {
       font-family: var(--mono);
-      font-size: 0.74rem;
-      background: #080b10;
+      font-size: 0.73rem;
+      background: #06090f;
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 9px;
       padding: 10px;
-      height: 190px;
+      height: 215px;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
@@ -410,6 +635,46 @@
     .log-line.ok { color: #86efac; }
     .log-line.warn { color: #fcd34d; }
     .log-line.err { color: #fca5a5; }
+
+    .quota-box {
+      margin-top: 10px;
+      padding: 8px 10px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .quota-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+    }
+
+    .quota-bar-bg {
+      width: 100%;
+      height: 7px;
+      background: #0a0f18;
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+
+    .quota-bar-fill {
+      height: 100%;
+      width: 100%;
+      background: var(--accent);
+      transition: width 0.3s ease, background 0.3s ease;
+    }
+
+    .quota-note {
+      font-size: 0.66rem;
+      color: var(--muted);
+    }
   </style>
 </head>
 <body>
@@ -422,14 +687,30 @@
           <span id="layoutBadge" class="badge">layout: --</span>
         </h1>
         <p class="subtitle">
-          48-byte Spotify playlist-backed memory (2 nibble tracks/byte). Click any slot to play via Web Playback SDK or enable Chiptune Chime.
+          Every byte is 2 Spotify album covers (HI + LO hex nibbles). Click any slot to play via Web Playback SDK or enable Chiptune Chime.
         </p>
       </div>
       <div class="btn-row">
-        <button id="pollBtn" class="active">Polling: ON (1.5s)</button>
+        <button id="pollBtn" class="active">Polling: ON (1.0s)</button>
         <button id="refreshNowBtn">Refresh Now</button>
       </div>
     </header>
+
+    <section id="spotlight" class="spotlight">
+      <div id="spotCovers" class="spot-covers"></div>
+      <div class="spot-info">
+        <div class="spot-headline">
+          <span id="spotLabel" class="spot-label">LAST WRITE / INSPECTED BYTE</span>
+          <span id="spotByte" class="spot-byte">0x00 = 0x00 (0)</span>
+        </div>
+        <div id="spotTracks" class="spot-tracks">Waiting for RAM data...</div>
+        <div id="spotLeds" class="led-row"></div>
+      </div>
+      <div id="eqBars" class="eq-bars" title="Write &amp; Audio Activity">
+        <div class="eq-bar"></div><div class="eq-bar"></div><div class="eq-bar"></div><div class="eq-bar"></div>
+        <div class="eq-bar"></div><div class="eq-bar"></div><div class="eq-bar"></div><div class="eq-bar"></div>
+      </div>
+    </section>
 
     <div class="controls-bar">
       <section class="card">
@@ -452,10 +733,22 @@
             <div id="bankVal" class="stat-value">48 B</div>
           </div>
         </div>
-        <div class="btn-row" style="margin-top: 12px;">
+        <div class="btn-row" style="margin-top: 10px;">
           <button id="syncBtn">SYNC Mode</button>
           <button id="asyncBtn">ASYNC Mode</button>
           <button id="initBtn" class="danger">Init / Zero RAM</button>
+        </div>
+        <div class="quota-box">
+          <div class="quota-head">
+            <span>Spotify API Quota (24h est.)</span>
+            <span id="quotaText">-- / -- left</span>
+          </div>
+          <div class="quota-bar-bg">
+            <div id="quotaBarFill" class="quota-bar-fill"></div>
+          </div>
+          <div id="quotaNote" class="quota-note">
+            Idle polling uses /health (0 Spotify calls). Estimated locally.
+          </div>
         </div>
       </section>
 
@@ -471,7 +764,7 @@
         </div>
         <div class="toggle-line">
           <span>Now Playing:</span>
-          <span id="nowPlaying" class="nibble-name" style="max-width: 210px; text-align: right;">Idle</span>
+          <span id="nowPlaying" class="art-caption" style="max-width: 210px; text-align: right;">Idle</span>
         </div>
         <div class="btn-row" style="margin-top: 8px;">
           <button id="activateSdkBtn">Reconnect SDK</button>
@@ -490,14 +783,14 @@
         </div>
         <div class="btn-row" style="margin-top: 10px;">
           <button id="testChimeBtn">Play 0x0–0xF Scale</button>
-          <span id="lastAction" style="font-size: 0.76rem; color: var(--muted);">Click a byte slot to inspect/listen</span>
+          <span id="lastAction" style="font-size: 0.75rem; color: var(--muted);">Click any byte tile</span>
         </div>
       </section>
     </div>
 
     <section class="card">
       <div class="mem-section-header">
-        <h2 class="card-title" style="margin: 0;">Live Hex Memory Grid (<span id="gridRange">0x00–0x2F</span>)</h2>
+        <h2 class="card-title" style="margin: 0;">Live Visual RAM Mosaic (<span id="gridRange">0x00–0x2F</span>)</h2>
         <span id="pollStatus" style="font-size: 0.76rem; color: var(--muted); font-family: var(--mono);">Waiting for first poll...</span>
       </div>
       <div id="memGrid" class="mem-grid"></div>
@@ -505,7 +798,7 @@
 
     <div class="bottom-grid">
       <section class="card">
-        <h2 class="card-title">16-Nibble Track Lookup Table (lut.json)</h2>
+        <h2 class="card-title">16-Nibble Track Palette (lut.json)</h2>
         <div id="lutStrip" class="lut-strip"></div>
       </section>
       <section class="card">
@@ -523,7 +816,6 @@
       "#06b6d4", "#d946ef", "#fb7185", "#1db954"
     ];
 
-    // 16 distinct musical note frequencies (C4..D6) for nibbles 0x0..0xF
     const NIBBLE_FREQS = [
       261.63, 293.66, 329.63, 349.23,
       392.00, 440.00, 493.88, 523.25,
@@ -531,10 +823,20 @@
       880.00, 987.77, 1046.50, 1174.66
     ];
 
+    const OPCODE_NAMES = {
+      0x00: "HALT", 0x01: "LOAD", 0x02: "LOADI", 0x03: "STORE", 0x0F: "NOP",
+      0x10: "ADD",  0x11: "ADDI", 0x12: "SUB",   0x13: "SUBI",
+      0x20: "JMP",  0x21: "JZ",   0x22: "JNZ",   0x23: "JC",
+      0x30: "IN",   0x31: "OUT"
+    };
+
+    const POLL_INTERVAL_MS = 1000;
+
     const state = {
       lut: [],
       prevBytes: null,
       polling: true,
+      pollInFlight: false,
       pollTimer: null,
       selectedAddr: null,
       chimeEnabled: false,
@@ -544,6 +846,7 @@
       sdkPlayer: null,
       lastListenAt: 0,
       lastSeq: null,
+      eqTimer: null,
     };
 
     const el = {
@@ -554,6 +857,9 @@
       staleStat: document.getElementById("staleStat"),
       snapVal: document.getElementById("snapVal"),
       bankVal: document.getElementById("bankVal"),
+      quotaText: document.getElementById("quotaText"),
+      quotaBarFill: document.getElementById("quotaBarFill"),
+      quotaNote: document.getElementById("quotaNote"),
       gridRange: document.getElementById("gridRange"),
       memGrid: document.getElementById("memGrid"),
       lutStrip: document.getElementById("lutStrip"),
@@ -572,6 +878,13 @@
       nowPlaying: document.getElementById("nowPlaying"),
       activateSdkBtn: document.getElementById("activateSdkBtn"),
       lastAction: document.getElementById("lastAction"),
+      spotlight: document.getElementById("spotlight"),
+      spotCovers: document.getElementById("spotCovers"),
+      spotLabel: document.getElementById("spotLabel"),
+      spotByte: document.getElementById("spotByte"),
+      spotTracks: document.getElementById("spotTracks"),
+      spotLeds: document.getElementById("spotLeds"),
+      eqBars: document.getElementById("eqBars"),
     };
 
     function addLog(msg, level = "") {
@@ -583,6 +896,16 @@
       while (el.logBox.children.length > 80) {
         el.logBox.removeChild(el.logBox.lastChild);
       }
+    }
+
+    function pulseEq(durationMs = 950) {
+      el.eqBars.classList.add("active");
+      el.spotlight.classList.add("pulse");
+      if (state.eqTimer) clearTimeout(state.eqTimer);
+      state.eqTimer = setTimeout(() => {
+        el.eqBars.classList.remove("active");
+        el.spotlight.classList.remove("pulse");
+      }, durationMs);
     }
 
     function ensureAudioCtx() {
@@ -619,6 +942,7 @@
       const lo = byteVal & 0x0F;
       playTone(NIBBLE_FREQS[hi], baseDelayS, 0.11);
       playTone(NIBBLE_FREQS[lo], baseDelayS + 0.08, 0.13);
+      pulseEq(700);
     }
 
     function getNibbleMeta(nibbleIdx) {
@@ -631,31 +955,62 @@
       };
     }
 
-    function renderNibbleRow(nibbleIdx, roleLabel) {
+    function makeArtElement(nibbleIdx, imgClass, chipClass) {
       const meta = getNibbleMeta(nibbleIdx);
-      const row = document.createElement("div");
-      row.className = "nibble-row";
-
       if (meta.album_art) {
         const img = document.createElement("img");
-        img.className = "cover";
+        img.className = imgClass;
         img.src = meta.album_art;
-        img.alt = meta.hex;
-        row.appendChild(img);
-      } else {
-        const chip = document.createElement("span");
-        chip.className = "cover-chip";
-        chip.style.background = NIBBLE_COLORS[nibbleIdx];
-        chip.textContent = nibbleIdx.toString(16).toUpperCase();
-        row.appendChild(chip);
+        img.alt = meta.name;
+        img.style.borderColor = NIBBLE_COLORS[nibbleIdx];
+        return img;
+      }
+      const chip = document.createElement("span");
+      chip.className = chipClass;
+      chip.style.background = NIBBLE_COLORS[nibbleIdx];
+      chip.textContent = nibbleIdx.toString(16).toUpperCase();
+      return chip;
+    }
+
+    function updateSpotlight(addr, val, label = "LAST WRITE / INSPECTED BYTE") {
+      const hi = (val >> 4) & 0x0F;
+      const lo = val & 0x0F;
+      const hiMeta = getNibbleMeta(hi);
+      const loMeta = getNibbleMeta(lo);
+      const addrHex = `0x${addr.toString(16).toUpperCase().padStart(2, "0")}`;
+      const valHex = `0x${val.toString(16).toUpperCase().padStart(2, "0")}`;
+
+      el.spotLabel.textContent = label;
+      el.spotByte.textContent = `${addrHex} = ${valHex} (${val})`;
+      el.spotTracks.textContent = `HI ${hiMeta.hex}: ${hiMeta.name}  |  LO ${loMeta.hex}: ${loMeta.name}`;
+
+      el.spotCovers.innerHTML = "";
+      for (const [nib, tag] of [[hi, `HI ${hiMeta.hex}`], [lo, `LO ${loMeta.hex}`]]) {
+        const box = document.createElement("div");
+        box.className = "spot-cover-box";
+        box.appendChild(makeArtElement(nib, "spot-art", "spot-chip"));
+        const t = document.createElement("span");
+        t.className = "spot-nib-tag";
+        t.textContent = tag;
+        box.appendChild(t);
+        el.spotCovers.appendChild(box);
       }
 
-      const name = document.createElement("span");
-      name.className = "nibble-name";
-      name.textContent = `${roleLabel}: ${meta.name}`;
-      name.title = `${meta.hex} — ${meta.name}${meta.artist ? " (" + meta.artist + ")" : ""}`;
-      row.appendChild(name);
-      return row;
+      el.spotLeds.innerHTML = "<span>BITS:</span>";
+      for (let bit = 7; bit >= 0; bit--) {
+        if (bit === 3) {
+          const sp = document.createElement("span");
+          sp.className = "led-spacer";
+          el.spotLeds.appendChild(sp);
+        }
+        const dot = document.createElement("span");
+        dot.className = "led-bit" + (((val >> bit) & 1) ? " on" : "");
+        el.spotLeds.appendChild(dot);
+      }
+      const binStr = val.toString(2).padStart(8, "0");
+      const txt = document.createElement("span");
+      txt.textContent = ` (${binStr.slice(0, 4)} ${binStr.slice(4)})`;
+      el.spotLeds.appendChild(txt);
     }
 
     function renderLutStrip() {
@@ -664,19 +1019,9 @@
         const meta = getNibbleMeta(i);
         const item = document.createElement("div");
         item.className = "lut-item";
-        if (meta.album_art) {
-          const img = document.createElement("img");
-          img.className = "cover";
-          img.src = meta.album_art;
-          img.alt = meta.hex;
-          item.appendChild(img);
-        } else {
-          const chip = document.createElement("span");
-          chip.className = "cover-chip";
-          chip.style.background = NIBBLE_COLORS[i];
-          chip.textContent = i.toString(16).toUpperCase();
-          item.appendChild(chip);
-        }
+        item.style.borderLeft = `3px solid ${NIBBLE_COLORS[i]}`;
+        item.appendChild(makeArtElement(i, "lut-cover", "lut-chip"));
+
         const info = document.createElement("div");
         info.className = "lut-meta";
         const t = document.createElement("div");
@@ -714,8 +1059,9 @@
           return;
         }
         const addrHex = `0x${addr.toString(16).toUpperCase().padStart(2, "0")}`;
-        el.lastAction.textContent = `Triggered ${body.status} at ${addrHex} (slot ${body.offset_position})`;
+        el.lastAction.textContent = `Playing ${body.status} @ ${addrHex} (slot ${body.offset_position})`;
         addLog(`Playback ${body.status} @ ${addrHex} (slot ${body.offset_position})`, "ok");
+        pulseEq(1400);
       } catch (err) {
         addLog(`Listen error: ${err.message}`, "err");
       }
@@ -742,8 +1088,10 @@
           cell.dataset.addr = String(addr);
           cell.addEventListener("click", () => {
             state.selectedAddr = addr;
-            if (state.chimeEnabled && state.prevBytes) {
-              playByteChime(state.prevBytes[addr]);
+            const currentVal = state.prevBytes ? state.prevBytes[addr] : 0;
+            updateSpotlight(addr, currentVal, "SELECTED BYTE");
+            if (state.chimeEnabled) {
+              playByteChime(currentVal);
             }
             document.querySelectorAll(".cell.selected").forEach((n) => n.classList.remove("selected"));
             cell.classList.add("selected");
@@ -765,6 +1113,9 @@
         const valHex = `0x${val.toString(16).toUpperCase().padStart(2, "0")}`;
         const hi = (val >> 4) & 0x0F;
         const lo = val & 0x0F;
+        const hiMeta = getNibbleMeta(hi);
+        const loMeta = getNibbleMeta(lo);
+        const opName = (addr % 2 === 0 && val !== 0 && OPCODE_NAMES[val]) ? OPCODE_NAMES[val] : "";
 
         cell.className = "cell" + (val !== 0 ? " nonzero" : "") + (state.selectedAddr === addr ? " selected" : "");
         cell.innerHTML = "";
@@ -773,18 +1124,36 @@
         top.className = "cell-top";
         top.innerHTML = `<span class="cell-addr">${addrHex}</span><span class="cell-hex">${valHex}</span>`;
 
-        const dec = document.createElement("div");
-        dec.className = "cell-dec";
-        dec.innerHTML = `<span>dec:${val}</span><span>${hi.toString(16).toUpperCase()}:${lo.toString(16).toUpperCase()}</span>`;
+        const sub = document.createElement("div");
+        sub.className = "cell-sub";
+        sub.innerHTML = `<span>#${val}</span>` + (opName ? `<span class="op-pill">${opName}</span>` : `<span>${hi.toString(16).toUpperCase()}:${lo.toString(16).toUpperCase()}</span>`);
 
-        const nibs = document.createElement("div");
-        nibs.className = "nibble-pair";
-        nibs.appendChild(renderNibbleRow(hi, "HI"));
-        nibs.appendChild(renderNibbleRow(lo, "LO"));
+        const leds = document.createElement("div");
+        leds.className = "cell-leds";
+        for (let b = 7; b >= 0; b--) {
+          const led = document.createElement("span");
+          led.className = "cell-led" + (((val >> b) & 1) ? " on" : "");
+          leds.appendChild(led);
+        }
+
+        const artPair = document.createElement("div");
+        artPair.className = "art-pair";
+        for (const [nib, meta] of [[hi, hiMeta], [lo, loMeta]]) {
+          const slot = document.createElement("div");
+          slot.className = "art-slot";
+          slot.appendChild(makeArtElement(nib, "", "art-chip"));
+          const cap = document.createElement("span");
+          cap.className = "art-caption";
+          cap.textContent = meta.name;
+          cap.title = `${meta.hex} — ${meta.name}`;
+          slot.appendChild(cap);
+          artPair.appendChild(slot);
+        }
 
         cell.appendChild(top);
-        cell.appendChild(dec);
-        cell.appendChild(nibs);
+        cell.appendChild(sub);
+        cell.appendChild(leds);
+        cell.appendChild(artPair);
 
         if (changed) {
           cell.classList.remove("flash");
@@ -794,6 +1163,10 @@
       }
 
       if (changedAddrs.length > 0) {
+        const lastAddr = changedAddrs[changedAddrs.length - 1];
+        updateSpotlight(lastAddr, bytes[lastAddr], "LIVE WRITE DETECTED");
+        pulseEq(1100);
+
         const preview = changedAddrs
           .slice(0, 4)
           .map((a) => `0x${a.toString(16).toUpperCase().padStart(2, "0")}=0x${bytes[a].toString(16).toUpperCase().padStart(2, "0")}`)
@@ -806,29 +1179,69 @@
           });
         }
         if (state.followSpotify && state.sdkDeviceId) {
-          triggerListen(changedAddrs[changedAddrs.length - 1], { silentCooldown: true });
+          triggerListen(lastAddr, { silentCooldown: true });
         }
+      } else if (!state.prevBytes && bytes.length > 0) {
+        const firstNz = bytes.findIndex((b) => b !== 0);
+        const initAddr = firstNz >= 0 ? firstNz : 0;
+        updateSpotlight(initAddr, bytes[initAddr], firstNz >= 0 ? "ACTIVE MEMORY BYTE" : "ZEROED RAM");
       }
 
       state.prevBytes = bytes.slice();
     }
 
+    function formatDuration(totalSec) {
+      const h = Math.floor(totalSec / 3600);
+      const m = Math.floor((totalSec % 3600) / 60);
+      const s = totalSec % 60;
+      if (h > 0) return `${h}h ${m}m`;
+      if (m > 0) return `${m}m ${s}s`;
+      return `${s}s`;
+    }
+
+    function updateQuotaMeter(quota, isMock) {
+      if (!quota) return;
+      const pct = Math.max(0, Math.min(100, quota.pct_remaining ?? 100));
+      el.quotaBarFill.style.width = `${pct}%`;
+
+      if (quota.retry_after_s > 0) {
+        el.quotaBarFill.style.background = "var(--red)";
+        el.quotaText.textContent = `429 Cooldown: ${formatDuration(quota.retry_after_s)}`;
+        el.quotaNote.textContent = `Used ${quota.calls_24h} calls in 24h (${quota.calls_last_min}/min). Failover active.`;
+        return;
+      }
+
+      if (isMock) {
+        el.quotaBarFill.style.background = "var(--cyan)";
+        el.quotaText.textContent = `MOCK (0 API calls)`;
+        el.quotaNote.textContent = `Running in MOCK_MODE — Spotify quota untouched.`;
+        return;
+      }
+
+      el.quotaBarFill.style.background =
+        pct > 50 ? "var(--accent)" : (pct > 20 ? "var(--amber)" : "var(--red)");
+      el.quotaText.textContent = `~${quota.remaining_est} / ${quota.budget_24h} left (${pct}%)`;
+      el.quotaNote.textContent =
+        `${quota.calls_24h} used in 24h (${quota.calls_last_min}/min). Idle polling uses 0 API calls.`;
+    }
+
     function updateTelemetry(health, dump) {
-      const seq = dump.seq ?? health.seq ?? 0;
-      const snap = dump.snapshot_id || health.snapshot_id || "--";
-      const staleCount = dump.stale_read_count ?? health.stale_read_count ?? 0;
+      const seq = (dump && dump.seq !== undefined ? dump.seq : health.seq) ?? 0;
+      const snap = (dump && dump.snapshot_id) || health.snapshot_id || "--";
+      const staleCount = (dump && dump.stale_read_count !== undefined ? dump.stale_read_count : health.stale_read_count) ?? 0;
       const isMock = Boolean(health.mock_mode);
-      const isFailover = Boolean(health.failover_mock || dump.failover_mock);
+      const isFailover = Boolean(health.failover_mock || (dump && dump.failover_mock));
       const syncMode = health.sync_mode || "SYNC";
 
       el.seqVal.textContent = String(seq);
       el.staleVal.textContent = String(staleCount);
       el.snapVal.textContent = snap.length > 14 ? `${snap.slice(0, 12)}…` : snap;
       el.snapVal.title = snap;
-      el.bankVal.textContent = `${dump.bank_size || health.bank_size || 48} B`;
+      el.bankVal.textContent = `${(dump && dump.bank_size) || health.bank_size || 48} B`;
       el.layoutBadge.textContent = `layout: ${health.memory_layout || "unified"}`;
+      updateQuotaMeter(health.quota, isMock);
 
-      if (dump.stale_read) {
+      if (dump && dump.stale_read) {
         el.staleStat.classList.add("stale-alert");
         addLog(`Stale CDN read observed (snapshot=${snap})`, "warn");
       } else {
@@ -848,34 +1261,56 @@
 
       el.syncBtn.className = syncMode === "SYNC" ? "active" : "";
       el.asyncBtn.className = syncMode === "ASYNC" ? "warn-active" : "";
-      state.lastSeq = seq;
     }
 
-    async function pollOnce() {
+    async function pollOnce(forceLiveDump = false) {
+      if (state.pollInFlight) return;
+      state.pollInFlight = true;
       try {
-        const [dumpRes, healthRes] = await Promise.all([
-          fetch("/mem/dump"),
-          fetch("/health"),
-        ]);
-        if (!dumpRes.ok || !healthRes.ok) {
-          throw new Error(`HTTP ${dumpRes.status}/${healthRes.status}`);
+        const healthRes = await fetch("/health");
+        if (!healthRes.ok) {
+          throw new Error(`HTTP ${healthRes.status}`);
         }
-        const [dump, health] = await Promise.all([dumpRes.json(), healthRes.json()]);
+        const health = await healthRes.json();
+        const needDump =
+          forceLiveDump ||
+          state.prevBytes === null ||
+          state.lastSeq === null ||
+          health.seq !== state.lastSeq;
+
+        let dump = null;
+        if (needDump) {
+          const dumpUrl = forceLiveDump ? "/mem/dump" : "/mem/dump?cached=true";
+          const dumpRes = await fetch(dumpUrl);
+          if (!dumpRes.ok) {
+            throw new Error(`HTTP ${dumpRes.status}`);
+          }
+          dump = await dumpRes.json();
+          renderGrid(dump.bytes || []);
+        }
+
+        state.lastSeq = health.seq;
         updateTelemetry(health, dump);
-        renderGrid(dump.bytes || []);
-        el.pollStatus.textContent = `Last poll: ${new Date().toLocaleTimeString()} • seq=${dump.seq}`;
+        el.pollStatus.textContent = `Last poll: ${new Date().toLocaleTimeString()} • seq=${health.seq}${needDump ? (dump && dump.cached ? " (cached)" : " (live)") : " (idle 0 API)"}`;
       } catch (err) {
         el.pollStatus.textContent = `Poll error: ${err.message}`;
         el.modeBadge.className = "badge err";
         el.modeBadge.textContent = "OFFLINE";
+      } finally {
+        state.pollInFlight = false;
       }
     }
 
     function schedulePolling() {
-      if (state.pollTimer) clearInterval(state.pollTimer);
-      if (state.polling) {
-        state.pollTimer = setInterval(pollOnce, 1500);
+      if (state.pollTimer) {
+        clearTimeout(state.pollTimer);
+        state.pollTimer = null;
       }
+      if (!state.polling) return;
+      state.pollTimer = setTimeout(async () => {
+        await pollOnce();
+        schedulePolling();
+      }, POLL_INTERVAL_MS);
     }
 
     async function setSyncMode(mode) {
@@ -915,6 +1350,11 @@
         const data = await res.json();
         state.lut = data.tracks || [];
         renderLutStrip();
+        // Force grid re-render once real cover art arrives
+        if (state.prevBytes) {
+          document.querySelectorAll(".cell").forEach((c) => { c.dataset.rendered = "0"; });
+          renderGrid(state.prevBytes);
+        }
         addLog(`Loaded 16 LUT tracks (${data.mock ? "mock metadata" : "live Spotify metadata"})`);
       } catch (err) {
         addLog(`Failed to load LUT metadata: ${err.message}`, "err");
@@ -1005,11 +1445,11 @@
 
     el.pollBtn.addEventListener("click", () => {
       state.polling = !state.polling;
-      el.pollBtn.textContent = state.polling ? "Polling: ON (1.5s)" : "Polling: PAUSED";
+      el.pollBtn.textContent = state.polling ? "Polling: ON (1.0s)" : "Polling: PAUSED";
       el.pollBtn.className = state.polling ? "active" : "warn-active";
       schedulePolling();
     });
-    el.refreshNowBtn.addEventListener("click", pollOnce);
+    el.refreshNowBtn.addEventListener("click", () => pollOnce(true));
     el.syncBtn.addEventListener("click", () => setSyncMode("SYNC"));
     el.asyncBtn.addEventListener("click", () => setSyncMode("ASYNC"));
     el.initBtn.addEventListener("click", initRam);
@@ -1027,6 +1467,7 @@
     el.testChimeBtn.addEventListener("click", () => {
       ensureAudioCtx();
       NIBBLE_FREQS.forEach((freq, i) => playTone(freq, i * 0.07, 0.08));
+      pulseEq(1200);
       addLog("Played 0x0–0xF chiptune reference scale");
     });
 
