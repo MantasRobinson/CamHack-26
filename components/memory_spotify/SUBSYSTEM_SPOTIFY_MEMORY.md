@@ -1,0 +1,253 @@
+# Spotify RAM & ROM Subsystem (`memory_spotify`)
+
+Runtime memory service and OOS-8 v0.1.1 assembler backed by Spotify playlists.
+Every byte is stored as a pair of Spotify track URIs representing its high and low hex nibbles.
+
+---
+
+## 1. Song Hex-Nibble Encoding (`lut.json`)
+
+`lut.json` holds an ordered 16-entry array of distinct Spotify track URIs corresponding to hex nibbles `0x0`–`0xF`.
+
+- **Address Mapping:** Memory byte address `addr` (`0x00`–`0x2F`) occupies two adjacent playlist slots:
+  - High nibble (bits 7–4): playlist slot `2 * addr`
+  - Low nibble (bits 3–0): playlist slot `2 * addr + 1`
+- **Bank Geometry:** Default `BANK_SIZE=48` bytes (`0x00`–`0x2F`) = **96 tracks**. Because Spotify's playlist `/items` endpoint supports up to 100 tracks per request, the entire 48-byte bank fits in a single `GET` and a single `PUT` with zero pagination, and aligns cleanly with 48-byte disk sectors.
+- **Zero Glue-Code Math:** `spotify_mem.py` precomputes static lookup tables (`BYTE_TO_TRACKS`, `TRACKS_TO_BYTE`, `BYTE_TO_HEX`, `ADDR_TO_SLOTS`, `OPCODE_META`) at startup from `lut.json`. No arithmetic is performed on user-program data at runtime.
+
+### Spotify 2026 API Compliance
+
+- Always uses `/v1/playlists/{id}/items` (never the deprecated `/tracks` endpoint).
+- Never uses `DELETE` by track URI (which removes all duplicate copies of that nibble song across the playlist).
+- Every single-byte write (`PUT /mem/{addr}`) performs an **atomic full-bank `GET` → splice → `PUT` replacement**.
+
+---
+
+## 2. OOS-8 v0.1.1 ISA & `countdown.asm` Layout
+
+Every instruction is fixed 2 bytes: `[opcode][operand]` (`PC` advances by 2 per instruction; 0-operand instructions encode `operand = 0x00`).
+
+| Opcode | Mnemonic | Class | Operands | Meaning |
+|---|---|---|---|---|
+| `0x00` | `HALT` | `CONTROL` | — | Stop execution |
+| `0x01` | `LOAD x` | `MEMORY` | `addr` | `A = M[x]` |
+| `0x02` | `LOADI x` | `MEMORY` | `imm` | `A = x` |
+| `0x03` | `STORE x` | `MEMORY` | `addr` | `M[x] = A` |
+| `0x0F` | `NOP` | `CONTROL` | — | No operation |
+| `0x10` | `ADD x` | `ALU` | `addr` | `A = A + M[x]` (`Z, C`) |
+| `0x11` | `ADDI x` | `ALU` | `imm` | `A = A + x` (`Z, C`) |
+| `0x12` | `SUB x` | `ALU` | `addr` | `A = A - M[x]` (`Z, C`) |
+| `0x13` | `SUBI x` | `ALU` | `imm` | `A = A - x` (`Z, C`) |
+| `0x20` | `JMP x` | `BRANCH` | `addr` | `PC = x` |
+| `0x21` | `JZ x` | `BRANCH` | `addr` | If `Z`: `PC = x` |
+| `0x22` | `JNZ x` | `BRANCH` | `addr` | If not `Z`: `PC = x` |
+| `0x23` | `JC x` | `BRANCH` | `addr` | If `C`: `PC = x` |
+| `0x30` | `IN` | `IO` | — | Read input byte into `A` |
+| `0x31` | `OUT` | `IO` | — | Output `A` |
+
+### `countdown.asm` Byte Layout (16 bytes)
+
+```text
+0x00: 01 0E   ; LOAD five   (five = 0x0E)
+0x02: 31 00   ; loop: OUT
+0x04: 12 0F   ; SUB one     (one  = 0x0F)
+0x06: 21 0A   ; JZ done     (done = 0x0A)
+0x08: 20 02   ; JMP loop    (loop = 0x02)
+0x0A: 31 00   ; done: OUT
+0x0C: 00 00   ; HALT
+0x0E: 05      ; five: .byte 5
+0x0F: 01      ; one:  .byte 1
+```
+
+Assembling & flashing:
+
+```bash
+python oos8_asm.py countdown.asm --out rom.json
+python oos8_asm.py countdown.asm --flash   # auto-refreshes token from .env
+```
+
+---
+
+## 3. Environment Variables (`.env`)
+
+Place credentials in `components/memory_spotify/.env` (or repo root `.env`). Never commit `.env`.
+
+| Variable | Default | Description |
+|---|---|---|
+| `SPOTIFY_CLIENT_ID` | — | Spotify application Client ID |
+| `SPOTIFY_CLIENT_SECRET` | — | Spotify application Client Secret |
+| `SPOTIFY_REFRESH_TOKEN` | — | OAuth refresh token (from `get_spotify_token.py`) |
+| `SPOTIFY_RAM_PLAYLIST_ID` | — | 22-char playlist ID for RAM (and unified ROM+RAM) |
+| `SPOTIFY_ROM_PLAYLIST_ID` | — | 22-char playlist ID for ROM when `MEMORY_LAYOUT=split` |
+| `SPOTIFY_RAM_BANK1_PLAYLIST_ID` | — | Optional second RAM playlist mapping addresses `0x30`–`0x5F` |
+| `MEMORY_LAYOUT` | `unified` | `unified` (single RAM playlist) or `split` (Harvard ROM + RAM) |
+| `BANK_SIZE` | `48` | Active memory bank size in bytes (`2..50`, 96 tracks default) |
+| `MOCK_MODE` | `false` | `true` uses in-memory 96-slot track array with simulated CDN lag |
+| `SYNC_MODE` | `SYNC` | Initial coherence mode (`SYNC` or `ASYNC`) |
+| `MIN_REQUEST_INTERVAL_MS` | `1200` | Minimum spacing between live Spotify API calls |
+| `MOCK_CDN_LAG_MS` | `150` | Simulated CDN lag (ms) for `MOCK_MODE` in `ASYNC` |
+| `LISTEN_COOLDOWN_S` | `3.0` | Cooldown seconds protecting `/listen/{addr}` |
+| `TELEMETRY_URL` | `http://localhost:8080/emit` | Best-effort Canonical Bus Frame webhook |
+| `SPOTIFY_MEM_PORT` | `5001` | Uvicorn listening port |
+
+Copy `.env.example` to `.env` to configure a new machine safely.
+
+Start the service on Windows:
+
+```powershell
+.\start_mem.ps1          # Live Spotify mode (port 5001)
+.\start_mem.ps1 -Mock    # In-memory MOCK_MODE=true
+```
+
+Or launch Uvicorn directly:
+
+```bash
+uvicorn spotify_mem:app --host 0.0.0.0 --port 5001
+```
+
+---
+
+## 4. HTTP Endpoints & `curl` Examples
+
+### `GET /health`
+Returns service mode, layout, mock/failover status, bank size, and monotonic `seq`.
+```bash
+curl http://localhost:5001/health
+```
+
+### `POST /mode`
+Switch coherence mode between `SYNC` (locked RMW + `snapshot_id` barrier) and `ASYNC` (no lock, no barrier).
+```bash
+curl -X POST http://localhost:5001/mode \
+  -H "Content-Type: application/json" \
+  -d '{"sync_mode": "SYNC"}'
+```
+
+### `POST /mem/init`
+Zero-fills all 48 bytes (96 tracks of `LUT[0x0]`).
+```bash
+curl -X POST http://localhost:5001/mem/init
+```
+
+### `POST /mem/flash`
+Flashes `{"bytes": [...]}` (or an entire `rom.json` payload), zero-padded to 48 bytes, in one atomic `PUT`.
+```bash
+curl -X POST http://localhost:5001/mem/flash \
+  -H "Content-Type: application/json" \
+  -d '{"bytes": [1, 14, 49, 0, 18, 15, 33, 10, 32, 2, 49, 0, 0, 0, 5, 1]}'
+```
+
+### `GET /fetch/{pc}`
+Reads the 2-byte instruction `[pc, pc+1]` (4 tracks) and decodes opcode metadata.
+```bash
+curl http://localhost:5001/fetch/0
+```
+Response:
+```json
+{
+  "pc": 0,
+  "opcode": 1,
+  "operand": 14,
+  "mnemonic": "LOAD",
+  "op_class": "MEMORY",
+  "raw_bytes": [1, 14],
+  "tracks": ["spotify:track:...", "..."],
+  "snapshot_id": "...",
+  "seq": 2,
+  "failover_mock": false
+}
+```
+
+### `GET /mem/{addr}`
+Reads 1 byte (2 tracks) at `addr`. Reports `stale_read: true` when Spotify's CDN returns an older `snapshot_id` than the last write.
+```bash
+curl http://localhost:5001/mem/14
+```
+
+### `PUT /mem/{addr}`
+Writes 1 byte (`0..255`) via atomic full-bank `GET` → splice → `PUT` and increments monotonic `seq`.
+```bash
+curl -X PUT http://localhost:5001/mem/14 \
+  -H "Content-Type: application/json" \
+  -d '{"value": 4}'
+```
+
+### `GET /mem/dump`
+Returns all 48 decoded bytes, hex strings, track URIs, `snapshot_id`, and `seq` in a single `GET`.
+```bash
+curl http://localhost:5001/mem/dump
+```
+
+### `POST /listen/{addr}`
+Starts Spotify playback at playlist offset `2 * addr` (protected by a 3-second cooldown; returns HTTP `429` if called too frequently). Accepts an optional `device_id` query parameter or JSON body `{"device_id": "..."}` to target the browser Web Playback SDK device.
+```bash
+curl -X POST "http://localhost:5001/listen/0?device_id=YOUR_SDK_DEVICE_ID"
+```
+
+### `GET /player`, `GET /lut/metadata`, & `GET /player/token`
+- `GET /player`: Serves the zero-build dark-mode Live RAM Visualizer & Audio Player (`static/ram_player.html`) with live 1.5s polling, write-flash highlights, Web Audio Chiptune Chimes (`0x0`–`0xF`), and embedded Spotify Web Playback SDK support.
+- `GET /lut/metadata`: Returns track titles, artists, and album art for all 16 `lut.json` tracks (cached once via individual `GET /v1/tracks/{id}` calls in live mode; mock titles in `MOCK_MODE`).
+- `GET /player/token`: Returns only the short-lived `access_token` needed by the browser Web Playback SDK (never exposes `SPOTIFY_CLIENT_SECRET` or `SPOTIFY_REFRESH_TOKEN`).
+
+### 256-Byte Spec Compatibility & Clean Bounds Handling
+While the OOS-8 ISA specifies a 256-byte address space (`0x00`–`0xFF`), the default single-request Spotify playlist bank holds 48 bytes (`0x00`–`0x2F`, 96 tracks) so every bank read/write completes in one HTTP request. Any access to `addr >= active_limit` returns a structured HTTP `400` JSON error (`ADDRESS_OUT_OF_RANGE` / `PC_OUT_OF_RANGE`) reporting `bank_size`, `active_limit`, and `spec_address_space: 256`. Configuring `SPOTIFY_RAM_BANK1_PLAYLIST_ID` transparently maps `0x30`–`0x5F` onto a second playlist.
+
+---
+
+## 5. Sample Programs (`programs\`), `lut_tool.py`, & Live Smoke Test
+
+### Sample OOS-8 v0.1.1 Programs (`programs\`)
+All sample programs fit comfortably within the 48-byte bank (`0x00`–`0x2F`):
+- `programs\fibonacci.asm`: Outputs `1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233` using RAM variables and halts via `JC done` before 8-bit overflow.
+- `programs\add_inputs.asm`: Reads two bytes via `IN`, adds them with `ADD`, outputs via `OUT`, and `HALT`s.
+- `programs\countdown_input.asm`: Reads starting value from `IN`, outputs countdown to `0`, and `HALT`s.
+
+### Customizing Nibble Songs (`lut_tool.py`)
+```powershell
+.\.venv\Scripts\python.exe lut_tool.py --list
+.\.venv\Scripts\python.exe lut_tool.py --set 0xF "https://open.spotify.com/track/2takcwOaAZWiXQijPHIx7B"
+```
+`lut_tool.py` validates Spotify track URLs/URIs and rejects duplicate songs across nibbles so inverse byte decoding never breaks.
+
+### Live End-to-End Smoke Test (`test_live_spotify.py`)
+With the server running in live mode (`.\start_mem.ps1`):
+```powershell
+.\.venv\Scripts\python.exe test_live_spotify.py --base-url http://127.0.0.1:5001
+```
+Verifies `/health` (`mock_mode=false`), `/mem/init`, flashing `countdown.asm`, `/fetch/0`, `PUT /mem/16` + `GET /mem/16` (`seq` increment), and `/mem/dump` integrity (with actionable 401/403/404/429 diagnostics).
+
+---
+
+## 6. n8n Control Unit Integration Guide
+
+1. **Fetch Instruction:** On each Wikipedia clock edge, n8n calls `GET http://localhost:5001/fetch/{{pc}}`.
+   - Use `op_class` (`CONTROL`, `MEMORY`, `ALU`, `BRANCH`, `IO`) and `mnemonic` to route in the Switch node.
+   - Use `operand` as the target address (`LOAD`, `STORE`, `ADD`, `SUB`, `JMP`, `JZ`, `JNZ`, `JC`) or immediate (`LOADI`, `ADDI`, `SUBI`).
+2. **Data Memory Read / Write:**
+   - `LOAD x` / `ADD x` / `SUB x`: call `GET http://localhost:5001/mem/{{operand}}` and read `value`.
+   - `STORE x`: call `PUT http://localhost:5001/mem/{{operand}}` with `{"value": A}`.
+3. **Using `seq` & Memory Barriers:**
+   - Every write (`/mem/init`, `/mem/flash`, `PUT /mem/{addr}`) increments the monotonic `seq` integer and returns `{snapshot_id, seq}`.
+   - In `SYNC` mode, `spotify_mem.py` holds a write lock around Read-Modify-Write and polls Spotify until `snapshot_id` advances before returning, ensuring subsequent `GET /mem/{addr}` or `GET /fetch/{pc}` sees the committed byte (`stale_read: false`).
+   - n8n should record `expected_seq = response.seq` after a write and verify subsequent reads return `seq >= expected_seq` (and `stale_read == false` in `SYNC` mode).
+   - Switching to `POST /mode` with `{"sync_mode": "ASYNC"}` disables the lock and `snapshot_id` barrier so the Motherboard Visualizer can observe live stale reads (`stale_read: true`) and lost updates.
+
+### Copy-Paste JSON Payloads for n8n HTTP Request Nodes
+
+- **Set SYNC Mode** — `POST http://localhost:5001/mode`
+  ```json
+  { "sync_mode": "SYNC" }
+  ```
+- **Set ASYNC Mode** — `POST http://localhost:5001/mode`
+  ```json
+  { "sync_mode": "ASYNC" }
+  ```
+- **Initialize / Zero RAM** — `POST http://localhost:5001/mem/init` (empty body)
+- **Flash `countdown.asm`** — `POST http://localhost:5001/mem/flash`
+  ```json
+  { "bytes": [1, 14, 49, 0, 18, 15, 33, 10, 32, 2, 49, 0, 0, 0, 5, 1] }
+  ```
+- **Write Accumulator `A` (`STORE x`)** — `PUT http://localhost:5001/mem/{{ $json.operand }}`
+  ```json
+  { "value": {{ $json.A }} }
+  ```
