@@ -15,7 +15,7 @@ import time
 import tomllib
 
 from . import COMPONENT_DIR
-from .decode import AMBIGUOUS_FRACTION, decode
+from .decode import AMBIGUOUS_FRACTION, decode, has_heading
 from .engine import GoogleBackend, NumberLine
 from .models import AluError
 
@@ -73,7 +73,12 @@ async def run(seed: int, n_random: int) -> int:
                     zero=r.zero,
                     latency_ms=r.latency_ms,
                 )
-                table_row, units, residual = decode(op, r, nl.unit_m, backend)
+                rev = None
+                if op != "ADD" and not r.zero and not has_heading(r):
+                    await asyncio.sleep(interval)
+                    rev = await backend.read(0, d, o, sync=True)
+                    row["reverse_heading_text"] = rev.heading_text
+                table_row, units, residual = decode(op, r, nl.unit_m, backend, rev)
                 want = expected(op, a, b)
                 got = (table_row["data"], table_row["Z"], table_row["N"], table_row["C"])
                 row.update(units=units, residual_m=round(residual, 1), result=got[0],
