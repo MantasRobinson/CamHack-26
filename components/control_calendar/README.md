@@ -105,7 +105,8 @@ Without `secrets/credentials.json`, every command falls back to an in-memory fak
 .venv/Scripts/python tools/load_program.py fib_short    # or POST /control {"action": "load"}
 # then press Step on the dashboard, or: POST /control {"action": "step"}
 
-# Wikipedia clock instead of the Step button:
+# Wikipedia clock instead of the Step button (it pauses itself on HLT; `run` resumes it
+# through [urls] clock in config.toml, so load + run works without the clock UI):
 .venv/Scripts/python -m control_calendar serve --mock memory,disk,input --clock wikipedia
 python -m wikiclock --webhook http://localhost:8000/tick --trigger rising     # from the repo root
 

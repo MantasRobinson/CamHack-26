@@ -15,6 +15,7 @@ memory = "http://127.0.0.1:8003"
 disk = "http://127.0.0.1:8004"
 input = "http://127.0.0.1:8005"
 output = "http://127.0.0.1:8006"
+clock = "http://127.0.0.1:8765"   # wikiclock --ui; `run` calls its /api/resume
 
 [calendar]
 credentials = "secrets/credentials.json"

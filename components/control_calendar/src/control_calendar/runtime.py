@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import adapters
+from .adapters.clock import ClockLink
 from .calendar_rom import CalendarError, CalendarROM, FakeCalendar, GoogleCalendar
 from .sequencer import Machine
 from .setup import setup_calendars
@@ -76,4 +77,7 @@ def build_machine(o: Options, emit=None, log=print) -> Machine:
         trace_scale=o.trace_scale,
         trace_start=o.trace_start,
         log=log,
+        clock_link=ClockLink(o.urls["clock"])
+        if o.clock == "wikipedia" and o.urls.get("clock")
+        else None,
     )

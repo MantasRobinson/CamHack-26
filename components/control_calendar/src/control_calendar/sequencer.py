@@ -70,8 +70,10 @@ class Machine:
         trace_scale: float = 60.0,
         trace_start: str = "2001-01-08",
         log=print,
+        clock_link=None,
     ) -> None:
         self.rom = rom
+        self.clock_link = clock_link  # adapters.clock.ClockLink when the clock is Wikipedia
         self.subs = subs
         self._emit = emit or (lambda _t, _d: None)
         self.sync_mode = sync_mode
@@ -488,6 +490,7 @@ class Machine:
             if self.state == "halted":
                 raise CuError("HALTED", "machine is halted: reset or load first")
             self.state = "running"
+            self._resume_clock()
         elif action == "pause":
             if self.state != "halted":
                 self.state = "paused"
@@ -505,6 +508,11 @@ class Machine:
         else:
             raise CuError("BAD_REQUEST", f"unknown action {action!r}")
         return None
+
+    def _resume_clock(self) -> None:
+        """The clock pauses itself when we report HLT; `run` starts it again (best effort)."""
+        if self.clock == "wikipedia" and self.clock_link is not None:
+            self.log(f"[cu] run: Wikipedia clock {self.clock_link.resume()}")
 
     def _reset(self) -> None:
         self.wait_idle(timeout_s=60.0)

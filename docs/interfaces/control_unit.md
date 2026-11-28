@@ -76,7 +76,10 @@ Read from Calendar (one `events.list` over the ROM week), never from `microcode.
 {"action": "run" | "pause" | "step" | "reset" | "load", "program": "fib_short", "sync_mode": "ASYNC"}
 ```
 
-- `run`: state `running`; clock ticks are accepted.
+- `run`: state `running`; clock ticks are accepted. With `clock: "wikipedia"` it also calls the
+  clock's `POST {urls.clock}/api/resume` (default `http://127.0.0.1:8765`), because the clock
+  pauses itself when the CU reports HLT. Best effort: if the clock is unreachable, `run` still
+  succeeds and the CU logs `Wikipedia clock not resumed: ...`.
 - `pause`: state `paused`; ticks are refused (`reason: "not_running"`), in-flight cycles finish.
 - `step`: issues one manual tick (any state except `halted`), same path as `POST /tick`.
 - `reset`: PC ← 0x00 and RAM cleared, through the memory subsystem; counters and outputs cleared;
@@ -183,7 +186,9 @@ Per instruction: 2 reads (decode `events.list`, `PC_INC` `events.instances`; jum
 
 - **Clock (`wikiclock/`)**: run it with `--webhook http://localhost:8000/tick --trigger rising`.
   Its dispatcher is single-slot and waits for the HTTP response, so `/tick` replies at once and
-  the CU does its own gating. The CU replies `halted: true` after HLT, which pauses the clock.
+  the CU does its own gating. The CU replies `halted: true` after HLT, which pauses the clock;
+  the next `POST /control {"action": "run"}` resumes it (`/api/resume`), so `load` + `run` works
+  without touching the clock UI.
   Its UI port is 8765, not 8001 as in CONVENTIONS.md.
 - **Memory (`memory_spotify`)**: no service exists yet; the CU uses a mock. The CU needs:
   `GET /fetch/{pc}` → `{"word": ["0x61", "0x00"]}` (PC counts instructions; ROM tracks
