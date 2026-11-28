@@ -34,6 +34,15 @@ class Expression:
 
 
 @dataclass(frozen=True)
+class PrintText:
+    """!print TEXT: print ASCII text on Strava."""
+    text: str
+
+
+MAX_PRINT_CHARS = 25   # the print program is 18 bytes; text + newline + terminator fill the rest
+
+
+@dataclass(frozen=True)
 class StartGame:
     """!game: start guess-the-number."""
 
@@ -53,7 +62,7 @@ class Rejected:
     reason: str
 
 
-Command = Expression | InputByte | Control | StartGame | Rejected
+Command = Expression | InputByte | Control | StartGame | PrintText | Rejected
 
 
 def _byte(tok: str) -> int | Rejected:
@@ -72,6 +81,16 @@ def parse(text: str) -> Command | None:
     if m := _IN.match(low):
         value = _byte(m.group(1))
         return value if isinstance(value, Rejected) else InputByte(value)
+    if low.startswith("!print"):
+        payload = text[len("!print"):].strip()
+        if not payload:
+            return Rejected("usage: !print HELLO")
+        bad = sorted({c for c in payload if not 32 <= ord(c) < 127})
+        if bad:
+            return Rejected(f"only plain ASCII can be printed (got {''.join(bad)!r})")
+        if len(payload) > MAX_PRINT_CHARS:
+            return Rejected(f"too long: at most {MAX_PRINT_CHARS} characters")
+        return PrintText(payload)
     if low in ("!game", "!guessgame", "!newgame"):
         return StartGame()
     if m := _CONTROL.match(low):

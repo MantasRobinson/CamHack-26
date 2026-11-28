@@ -205,3 +205,26 @@ def test_strava_client_direct_access_token():
     assert client.get_access_token() == "tok_direct"
     client.close()
 
+
+
+def test_ascii_text_mode_buffers_until_newline():
+    from output_strava import text as text_mode
+    from output_strava.server import OutputStravaService
+
+    svc = OutputStravaService(dry_run=True)
+    frame = {"cycle_id": 1, "bus_type": "DATA", "src": "N8N_CU", "dst": "STRAVA_GPU", "op": "RENDER",
+             "addr": "0x21", "sync_mode": "SYNC", "glyph_set": "ascii"}
+    results = [svc.render({**frame, "data": h})[1]["render"] for h in ("0x48", "0x69", "0x0A")]
+    assert [r["flushed"] for r in results] == [False, False, True]
+    assert results[1]["text_buffer"] == "HI"            # lower case drawn as upper case
+    assert results[2]["text"] == "HI" and results[2]["activity_url"]
+    assert results[2]["point_count"] == len(text_mode.line_points(["H", "I"]))
+    # plain renders are unchanged
+    assert svc.render({**frame, "glyph_set": None, "data": "0x07"})[1]["render"]["decimal"] == "7"
+
+
+def test_text_line_timestamps_increase():
+    from output_strava import text as text_mode
+    pts = text_mode.line_points(list("HELLO CAMHAC"))
+    times = [p[2] for p in pts]
+    assert all(b >= a for a, b in zip(times, times[1:]))

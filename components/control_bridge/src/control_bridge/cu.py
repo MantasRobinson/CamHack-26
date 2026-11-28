@@ -268,10 +268,13 @@ class ControlUnit:
             self._write(A_ADDR, value, "writeback")
         elif op == Op.OUT:
             value = self._read(A_ADDR, "execute")
+            glyph_set = "ascii" if self.job and self.job.kind == "text" else "decimal"
             info = self._bus("STRAVA_GPU", "RENDER", lambda: self.out.render(
-                value, sync_mode=self.sync_mode, cycle_id=self.cycle), data=HEX[value], phase="output")
+                value, sync_mode=self.sync_mode, cycle_id=self.cycle, glyph_set=glyph_set),
+                data=HEX[value], phase="output")
             self.job_outputs.append({"value": value, "hex": HEX[value], **{
-                k: info.get(k) for k in ("activity_url", "preview_url", "replay")}})
+                k: info.get(k) for k in ("activity_url", "preview_url", "replay", "flushed", "text",
+                                         "text_buffer")}})
         # NOP: nothing
 
     # ---- for the dashboard -------------------------------------------------------------

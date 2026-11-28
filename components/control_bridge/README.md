@@ -60,6 +60,15 @@ Type `!game` in Twitch chat, then guess with `!guess N`. Anyone can play, and gu
 - **Leftover inputs:** inputs typed before a job was queued are discarded when that job starts, so stray guesses don't carry over into the next game.
 - **The secret isn't hidden:** it's visible in the memory grid and in the Lichess game. Keep the dashboard off the stream if you don't want viewers to see it.
 
+## Printing text
+
+`!print HELLO` (up to 25 printable ASCII characters) compiles to `programs/print.asm` plus the message.
+
+- **Self-modifying code:** the instruction set has no pointers, so the program adds 1 to the address inside its own `LOAD` instruction, on the Maps ALU, after each character.
+- **Output:** each character goes to Strava in ASCII mode (`glyph_set: "ascii"`), and the final newline uploads the line as one run that spells the word across Cambridge.
+- **Time:** about 9 instructions per character, so roughly 1.3 minutes per character on the live apps.
+- **Out-of-sync risk:** a stale read of that rewritten instruction would print a character twice. That is a real hazard of self-modifying code, and SYNC mode prevents it.
+
 ## How it follows the rules
 
 - **Registers live in memory**, at `A = 0x2D`, `PC = 0x2E` and `FLAGS = 0x2F` (architecture.md §1). The CU only keeps control state, such as which job and which phase.

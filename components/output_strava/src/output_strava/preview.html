@@ -444,8 +444,9 @@
         requestAnimationFrame(draw);
       }
 
-      async function loadPreview(query = "") {
-        const url = query ? `/api/preview?data=${encodeURIComponent(query)}` : "/api/preview";
+      async function loadPreview(query = "", text = "") {
+        const url = text ? `/api/preview?text=${encodeURIComponent(text)}`
+                  : query ? `/api/preview?data=${encodeURIComponent(query)}` : "/api/preview";
         const res = await fetch(url);
         const data = await res.json();
         if (!res.ok) {
@@ -497,7 +498,7 @@
       });
 
       const params = new URLSearchParams(window.location.search);
-      loadPreview(params.get("data") || "");
+      loadPreview(params.get("data") || "", params.get("text") || "");
       requestAnimationFrame(draw);
     })();
   </script>

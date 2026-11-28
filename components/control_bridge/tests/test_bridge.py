@@ -164,3 +164,20 @@ def test_leftover_inputs_do_not_leak_into_next_game():
         cu.tick("manual")
     assert cu.state == "WAITING" and cu.job_inputs == []
     assert any(f.get("op") == "FLUSH" for f in cu.t.history())
+
+
+def test_print_text_with_self_modifying_code():
+    cu, chat, out = make_cu()
+    assert chat.feed(message("!print Hi CamHack!", "v")) == "job"
+    run_until_idle(cu)
+    assert bytes(out.rendered).decode() == "Hi CamHack!\n"
+    assert out.lines == ["Hi CamHack!"]
+    assert cu.jobs[-1]["kind"] == "text" and cu.jobs[-1]["correct"]
+
+
+def test_print_rejects_bad_text():
+    from chatinput import parse
+    from chatinput.parser import Rejected
+    assert isinstance(parse("!print " + "x" * 26), Rejected)
+    assert isinstance(parse("!print héllo"), Rejected)
+    assert isinstance(parse("!print"), Rejected)

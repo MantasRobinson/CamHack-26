@@ -195,11 +195,22 @@ class FakeOutput:
         self.delay_s = delay_s
         self.rendered: list[int] = []
 
-    def render(self, value: int, *, sync_mode: str, cycle_id: int) -> dict:
+    def render(self, value: int, *, sync_mode: str, cycle_id: int, glyph_set: str = "decimal") -> dict:
         if self.delay_s:
             time.sleep(self.delay_s)
         self.rendered.append(value)
-        return {"replay": True, "activity_url": None, "preview_url": None}
+        info = {"replay": True, "activity_url": None, "preview_url": None}
+        if glyph_set == "ascii":   # mimic the Strava line buffer
+            self.lines = getattr(self, "lines", [])
+            self._buf = getattr(self, "_buf", "")
+            if value == 10:
+                self.lines.append(self._buf)
+                info.update(flushed=True, text=self._buf, text_buffer="")
+                self._buf = ""
+            else:
+                self._buf += chr(value)
+                info.update(flushed=False, text_buffer=self._buf)
+        return info
 
 
 class StravaOutput(_Http):
@@ -213,10 +224,12 @@ class StravaOutput(_Http):
     def label(self) -> str:
         return f"Strava output ({self.url})"
 
-    def render(self, value: int, *, sync_mode: str, cycle_id: int) -> dict:
+    def render(self, value: int, *, sync_mode: str, cycle_id: int, glyph_set: str = "decimal") -> dict:
         frame = {"cycle_id": cycle_id, "bus_type": "DATA", "src": "N8N_CU", "dst": "STRAVA_GPU",
                  "op": "RENDER", "addr": "0x21", "data": HEX[value], "sync_mode": sync_mode,
                  "flags": {}, "timestamps_ms": {}}
+        if glyph_set != "decimal":
+            frame["glyph_set"] = glyph_set
         for _ in range(self.busy_retries):
             try:
                 body = self._call("POST", "/render", json=frame)
@@ -232,7 +245,8 @@ class StravaOutput(_Http):
         return {"replay": bool(body.get("replay")) or dry_run,
                 # dry-run activity ids are made up: link to the local preview instead
                 "activity_url": None if dry_run else r.get("activity_url"),
-                "preview_url": r.get("preview_url"), "status": r.get("status"), "dry_run": dry_run}
+                "preview_url": r.get("preview_url"), "status": r.get("status"), "dry_run": dry_run,
+                **{k: r[k] for k in ("flushed", "text", "text_buffer") if k in r}}
 
 
 # ---- disk --------------------------------------------------------------------------

@@ -22,8 +22,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from .compiler import Job, compile_guess_game, compile_job
-from .parser import Control, Expression, InputByte, Rejected, StartGame, parse
+from .compiler import Job, compile_guess_game, compile_job, compile_print_job
+from .parser import Control, Expression, InputByte, PrintText, Rejected, StartGame, parse
 
 
 @dataclass(frozen=True)
@@ -182,7 +182,9 @@ class ChatInput:
             return "input"
 
         mark = self.input_device.pushed   # inputs before this point belong to earlier jobs
-        if isinstance(cmd, StartGame):
+        if isinstance(cmd, PrintText):
+            job = compile_print_job(self._next_id, who, msg.text, cmd.text)
+        elif isinstance(cmd, StartGame):
             # The secret comes from outside the computer, like a sensor reading; nothing is computed.
             job = compile_guess_game(self._next_id, who, msg.text, self.secret_source())
         else:
@@ -197,6 +199,6 @@ class ChatInput:
             return "full"
         self._next_id += 1
         self.stats["jobs"] += 1
-        self.log(f"[chat] {who}: {msg.text!r} -> job #{job.id} {'guess-the-number' if job.kind == 'guess' else cmd} "
+        self.log(f"[chat] {who}: {msg.text!r} -> job #{job.id} { {'guess': 'guess-the-number', 'text': 'print'}.get(job.kind, cmd) } "
                  f"({len(job.image)} bytes, queue {self.jobs.qsize()}){lag_note}")
         return "job"

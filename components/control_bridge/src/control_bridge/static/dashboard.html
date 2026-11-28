@@ -167,7 +167,7 @@
     <h2>Input (Twitch chat)</h2>
     <p class="hint">Messages typed here go through the same parser as Twitch chat, as the broadcaster.</p>
     <form class="chatbox" id="chatform">
-      <input type="text" id="chattext" placeholder="1+1 · what's 7 + 2 - 4? · !game then !guess 50 · !in 42 · !pause" autocomplete="off">
+      <input type="text" id="chattext" placeholder="1+1 · !print HELLO · !game then !guess 50 · !in 42 · !pause" autocomplete="off">
       <button>Send</button>
     </form>
     <div class="scroll" style="max-height:240px"><table><tbody id="chatlog"></tbody></table></div>
@@ -318,7 +318,8 @@ function onFrame(f) {
   if (f.src === "STRAVA_GPU" && f.status === "done") {
     const url = f.info?.activity_url || f.info?.preview_url;
     const v = parseInt(f.data, 16);
-    const label = curJob?.kind === "guess" ? gameLabel(curJob, v) : String(v);
+    const label = curJob?.kind === "guess" ? gameLabel(curJob, v)
+                : curJob?.kind === "text" ? textLabel(v, f.info) : String(v);
     curJob?.outs.push(v);
     $("outs").insertAdjacentHTML("beforeend", `<span class="out">${url ? `<a href="${esc(url)}" target="_blank">${esc(label)} ↗</a>` : esc(label)}</span>`);
   }
@@ -326,6 +327,11 @@ function onFrame(f) {
   if (f.src === "TWITCH_IN" && f.op === "LOG") addChat(f);
   if (["IMAGE","WRITE","READ","DONE","JOB"].includes(f.op)) renderMem();
   addLog(f);
+}
+// print: show the character; the newline uploads the whole line as one Strava run
+function textLabel(v, info) {
+  if (info?.flushed) return `📤 "${info.text}" uploaded`;
+  return v === 32 ? "␣" : v === 10 ? "↵" : String.fromCharCode(v);
 }
 // guess-the-number: 1 = go higher, 0 = go lower; a win outputs the secret, then the number of tries
 function gameLabel(job, v) {
@@ -344,7 +350,7 @@ function addChat(f) {
 function addJob(r) {
   const g = {outs: []};
   const outs = (r.outputs || []).map(o => {
-    const label = r.kind === "guess" ? gameLabel(g, o.value) : String(o.value); g.outs.push(o.value);
+    const label = r.kind === "guess" ? gameLabel(g, o.value) : r.kind === "text" ? textLabel(o.value, o) : String(o.value); g.outs.push(o.value);
     return (o.activity_url || o.preview_url) ? `<a class="out" href="${esc(o.activity_url || o.preview_url)}" target="_blank">${esc(label)}</a>` : `<span class="out">${esc(label)}</span>`;
   }).join(" ");
   const typed = r.kind === "guess" ? `${r.text} · guesses: ${(r.inputs || []).join(", ") || "none"}` : r.text;

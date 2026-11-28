@@ -9,8 +9,9 @@ import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
+from . import text as text_mode
 from .gpx import TimestampCursor, build_gpx
 from .lut import lookup_glyph, normalize_hex_byte, resolve_byte_input
 from .strava import (
@@ -62,6 +63,7 @@ class OutputStravaService:
         self._busy = False
         self._last_data = "0x7B"
         self._last_render: dict | None = None
+        self._text_buf: list[str] = []   # ASCII mode: characters waiting for a newline
 
     @property
     def busy(self) -> bool:
@@ -129,6 +131,9 @@ class OutputStravaService:
                 code="INVALID_DATA",
                 message=str(exc),
             )
+
+        if str(frame.get("glyph_set") or "decimal").lower() == "ascii":
+            return self._render_text(frame, data_hex, raw_sync)
 
         if self.replayer is not None:
             replayed = self.replayer.match(data_hex=data_hex, sync_mode=raw_sync)
@@ -228,6 +233,73 @@ class OutputStravaService:
                     self._busy = False
                 self._sync_lock.release()
 
+    def _render_text(self, frame: dict, data_hex: str, raw_sync: str) -> tuple[int, dict]:
+        """ASCII mode, like a line-buffered terminal: characters collect in a line buffer and
+        a newline (0x0A), or a full line, uploads the whole line as one Strava run."""
+        newline = text_mode.is_newline(data_hex)
+        ch = None if newline else text_mode.char_for(data_hex)
+        dispatched_ms = int((frame.get("timestamps_ms") or {}).get("dispatched") or int(time.time() * 1000))
+
+        def frame_with(render: dict, status: int = 200, error: dict | None = None) -> tuple[int, dict]:
+            completed_ms = int(time.time() * 1000)
+            return status, {
+                "cycle_id": frame.get("cycle_id", 0), "bus_type": frame.get("bus_type", "DATA"),
+                "src": "STRAVA_GPU", "dst": frame.get("src", "N8N_CU"), "op": frame.get("op", "RENDER"),
+                "addr": frame.get("addr", "0x21"), "data": data_hex,
+                "flags": frame.get("flags") or {"Z": False, "N": False, "C": False, "IRQ": False},
+                "sync_mode": raw_sync, "error": error, "replay": self.mode != "live",
+                "timestamps_ms": {"dispatched": dispatched_ms, "completed": completed_ms,
+                                  "skew_ms": max(0, completed_ms - dispatched_ms)},
+                "render": render,
+            }
+
+        lock = self._sync_lock if raw_sync == "SYNC" else None
+        if lock is not None:
+            lock.acquire()  # text flushes wait their turn rather than dropping buffered characters
+        try:
+            with self._state_lock:
+                if ch is not None:
+                    self._text_buf.append(ch)
+                flush = bool(self._text_buf) and (newline or len(self._text_buf) >= text_mode.positions())
+                chars = list(self._text_buf) if flush else []
+                if flush:
+                    self._text_buf = []
+                buffered = "".join(self._text_buf)
+            if not flush:
+                return frame_with({"glyph_set": "ascii", "char": ch, "text_buffer": buffered,
+                                   "flushed": False, "activity_url": None,
+                                   "preview_url": f"{self.preview_base_url}/preview?text={quote(buffered)}"
+                                   if buffered else None})
+            line = "".join(chars)
+            start_dt = self.cursor.next_start_time()
+            gpx_xml, meta = text_mode.build_line_gpx(chars, start_time_utc=start_dt, name=f"OoS-8 says: {line}")
+            if self.replayer is not None:
+                upload = {"upload_id": None, "activity_id": None, "activity_url": None,
+                          "status": "replay mode: text not uploaded"}
+            else:
+                try:
+                    upload = self.client.upload_gpx(
+                        gpx_xml, name=f"OoS-8 says: {line}",
+                        description=f"Out-of-Sync Computer (OoS-8) printed {line!r} over Central Cambridge.",
+                        external_id=f"oos8_text_{start_dt.strftime('%Y%m%dT%H%M%SZ')}",
+                        sync=(raw_sync == "SYNC"))
+                except StravaError as exc:
+                    with self._state_lock:   # put the line back so it isn't lost
+                        self._text_buf = chars + self._text_buf
+                    return frame_with({"glyph_set": "ascii", "flushed": False}, 502,
+                                      {"code": "STRAVA_ERROR", "message": str(exc)})
+            render = {"glyph_set": "ascii", "char": ch, "text": line, "flushed": True, "text_buffer": "",
+                      **{k: meta[k] for k in ("distance_m", "duration_s", "point_count", "bbox", "start_time_utc")},
+                      "upload_id": upload.get("upload_id"), "activity_id": upload.get("activity_id"),
+                      "activity_url": upload.get("activity_url"), "status": upload.get("status"),
+                      "preview_url": f"{self.preview_base_url}/preview?text={quote(line)}"}
+            with self._state_lock:
+                self._last_render = render
+            return frame_with(render)
+        finally:
+            if lock is not None:
+                lock.release()
+
     def preview_data(self, raw_data: str | None = None) -> dict:
         with self._state_lock:
             default_hex = self._last_data
@@ -296,6 +368,13 @@ class _OutputHandler(BaseHTTPRequestHandler):
             return
         if path in ("/", "/preview", "/preview.html"):
             self._send_bytes(200, "text/html; charset=utf-8", self.server.preview_html)
+            return
+        raw_text = qs.get("text", [None])[0]
+        if path == "/api/preview" and raw_text:
+            try:
+                self._send_json(200, text_mode.preview(raw_text))
+            except ValueError as exc:
+                self._send_json(400, {"error": {"code": "INVALID_DATA", "message": str(exc)}})
             return
         if path == "/api/preview":
             try:

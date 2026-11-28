@@ -76,3 +76,14 @@ def compile_guess_game(job_id: int, author: str, text: str, secret: int) -> Job:
     src = GUESS_PROGRAM.read_text(encoding="utf-8").replace(
         "secret: .byte 42", f"secret: .byte {secret}")
     return Job(job_id, author, text, None, src, assemble(src), kind="guess")
+
+
+PRINT_PROGRAM = Path(__file__).resolve().parents[1] / "programs" / "print.asm"
+
+
+def compile_print_job(job_id: int, author: str, text: str, message: str) -> Job:
+    """The self-modifying print program with `message` (+ newline, 0 terminator) as its data."""
+    codes = ", ".join(str(ord(c)) for c in message) + ", 10, 0"   # compile-time encoding
+    src = PRINT_PROGRAM.read_text(encoding="utf-8").replace("msg:    .byte 72, 73, 10, 0",
+                                                            f"msg:    .byte {codes}")
+    return Job(job_id, author, text, None, src, assemble(src), kind="text")
