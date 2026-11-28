@@ -212,7 +212,7 @@ def test_calendar_budget_per_instruction(rig):
     rig.load([("0x10", "0x01")])
     rig.cal.calls.clear()
     rig.step()
-    assert rig.cal.calls == ["patch", "list", "insert", "patch"]  # IR, cell, trace x2
+    assert rig.cal.calls == ["patch", "list", "insert", "instances", "patch"]
 
 
 def test_trace_event_scaled_and_described():
@@ -266,7 +266,7 @@ def _burst(r: Rig, n: int, gap_s: float = 0.0) -> list[dict]:
 
 
 def test_sync_drops_ticks_while_busy():
-    r = Rig(alu_latency_s=0.2, clock="wikipedia")
+    r = Rig(mem_latency_s=0.1, clock="wikipedia")
     r.m.control("load", "fib_short")
     r.m.control("run")
     res = _burst(r, 3)
@@ -277,7 +277,7 @@ def test_sync_drops_ticks_while_busy():
 
 
 def test_async_reports_overlap_and_pc_race():
-    r = Rig(alu_latency_s=0.2, mem_latency_s=0.02, sync_mode="ASYNC", clock="wikipedia")
+    r = Rig(mem_latency_s=0.05, sync_mode="ASYNC", clock="wikipedia")
     r.m.control("load", "fib_short")
     r.m.control("run")
     res = _burst(r, 3, gap_s=0.01)
@@ -306,3 +306,39 @@ def test_no_arithmetic_operators_on_data_in_glue():
             text = f.read_text(encoding="utf-8")
             for op in (">>", "<<", " & ", " % "):
                 assert op not in text, f"{f.name} uses {op!r}"
+
+
+# ---- PC incrementer (Google Calendar recurrence) -------------------------------------------
+
+
+def test_pc_table_matches_build_script_and_recurrence(rig):
+    from scripts.build_pc_table import build
+
+    assert build()["occurrence_date"] == isa.PC_OCCURRENCE
+    assert isa.PC_OCCURRENCE["0x06"] == "2001-02-07"
+    masters = rig.cal.list_masters(rig.ids["pc"])
+    assert len(masters) == 1 and masters[0]["recurrence"] == ["RRULE:FREQ=DAILY;COUNT=256"]
+    setup_calendars(rig.cal, log=lambda *_: None)  # idempotent: still exactly one
+    assert [m["id"] for m in rig.cal.list_masters(rig.ids["pc"])] == [masters[0]["id"]]
+
+
+@pytest.mark.parametrize("pc,nxt,day", [("0x00", "0x01", "2001-02-02"),
+                                        ("0x0A", "0x0B", "2001-02-12")])  # fmt: skip
+def test_pc_inc_uses_calendar_not_alu(rig, pc, nxt, day):
+    rig.load([("0x00", "0x00")] * 12)
+    rig.subs.memory.write(isa.PC_ADDR, pc)
+    rig.step()
+    assert rig.m.get_state()["pc"] == nxt
+    assert rig.alu.calls == []  # the Maps ALU is not involved
+    done = [d for d in rig.kinds("micro") if d["op"] == "PC_INC" and d["status"] == "done"][-1]
+    assert done["occurrence_date"] == day and done["latency_ms"] is not None
+    assert done["detail"] == f"Calendar next occurrence: {day} -> PC {nxt}"
+
+
+def test_pc_overflow_at_0xff(rig):
+    words = [("0x00", "0x00")] * 256
+    rig.load(words)
+    rig.subs.memory.write(isa.PC_ADDR, "0xFF")
+    rig.step()
+    assert rig.kinds("error")[-1]["code"] == "PC_OVERFLOW"
+    assert rig.m.get_state()["pc"] == "0xFF" and rig.m.state == "paused"

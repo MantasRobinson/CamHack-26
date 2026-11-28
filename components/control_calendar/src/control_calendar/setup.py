@@ -7,7 +7,15 @@ inserted and stray events in the ROM week are deleted, so the grid is always exa
 from __future__ import annotations
 
 from . import isa
-from .calendar_rom import IR_NAME, ROM_NAME, TRACE_NAME, cell_window, minute_key, rfc3339
+from .calendar_rom import (
+    IR_NAME,
+    PC_NAME,
+    ROM_NAME,
+    TRACE_NAME,
+    cell_window,
+    minute_key,
+    rfc3339,
+)
 from .microcode import CellSpec, build_cells
 
 
@@ -24,13 +32,44 @@ def _start_key(event: dict) -> str | None:
     return minute_key(value) if value else None
 
 
+def _ensure_pc_event(backend, cal_id: str, log) -> str:
+    """Exactly one recurring "PC" event: FREQ=DAILY;COUNT=256 from 2001-02-01 09:00 UTC."""
+    spec = isa.PC_EVENT
+    keep = None
+    for ev in backend.list_masters(cal_id):
+        ok = (
+            ev.get("summary") == spec["summary"]
+            and ev.get("recurrence") == [spec["rrule"]]
+            and minute_key(ev["start"]["dateTime"]) == spec["start"][:16]
+            and minute_key(ev["end"]["dateTime"]) == spec["end"][:16]
+        )
+        if ok and keep is None:
+            keep = ev["id"]
+        else:
+            backend.delete_event(cal_id, ev["id"])
+    if keep is None:
+        body = {
+            "summary": spec["summary"],
+            "description": "PC incrementer: occurrence k is PC value k (pc_table.json).",
+            "start": {"dateTime": spec["start"], "timeZone": "UTC"},
+            "end": {"dateTime": spec["end"], "timeZone": "UTC"},
+            "recurrence": [spec["rrule"]],
+            "colorId": "5",
+        }
+        keep = backend.insert_event(cal_id, body)["id"]
+        log("created recurring PC event (256 daily occurrences)")
+    return keep
+
+
 def setup_calendars(backend, cells: list[CellSpec] | None = None, log=print) -> dict:
     cells = cells if cells is not None else build_cells()
     ids = {
         "rom": _ensure_calendar(backend, ROM_NAME, log),
         "ir": _ensure_calendar(backend, IR_NAME, log),
         "trace": _ensure_calendar(backend, TRACE_NAME, log),
+        "pc": _ensure_calendar(backend, PC_NAME, log),
     }
+    ids["pc_event"] = _ensure_pc_event(backend, ids["pc"], log)
 
     week = backend.list_events(
         ids["rom"], rfc3339(isa.COLUMNS[0]["day"], "00:00"), rfc3339("2001-01-08", "00:00")

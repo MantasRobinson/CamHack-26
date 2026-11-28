@@ -8,6 +8,7 @@ everything the control unit does with them.
 from __future__ import annotations
 
 import itertools
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ SCOPES = ["https://www.googleapis.com/auth/calendar"]
 ROM_NAME = "OoS-8 Decoder ROM"
 IR_NAME = "OoS-8 IR"
 TRACE_NAME = "OoS-8 Trace"
+PC_NAME = "OoS-8 PC"
 
 
 class CalendarError(RuntimeError):
@@ -77,9 +79,39 @@ class FakeCalendar:
             evs = [
                 dict(e)
                 for e in self._cals[cal_id]["events"].values()
-                if parse_time(e["start"]["dateTime"]) < hi and parse_time(e["end"]["dateTime"]) > lo
+                if "recurrence" not in e  # recurring events are read via instances()
+                and parse_time(e["start"]["dateTime"]) < hi
+                and parse_time(e["end"]["dateTime"]) > lo
             ]
         return sorted(evs, key=lambda e: parse_time(e["start"]["dateTime"]))
+
+    def list_masters(self, cal_id: str) -> list[dict]:
+        with self._lock:
+            return [dict(e) for e in self._cals[cal_id]["events"].values() if "recurrence" in e]
+
+    def instances(self, cal_id: str, event_id: str, time_min: str, max_results: int = 1):
+        """Expand a FREQ=DAILY;COUNT=n event like Google does (the fake may do date maths)."""
+        self.calls.append("instances")
+        with self._lock:
+            ev = dict(self._cals[cal_id]["events"][event_id])
+        count = int(re.search(r"COUNT=(\d+)", ev["recurrence"][0]).group(1))
+        start, end = parse_time(ev["start"]["dateTime"]), parse_time(ev["end"]["dateTime"])
+        lo, out = parse_time(time_min), []
+        for k in range(count):
+            s, e = start + timedelta(days=k), end + timedelta(days=k)
+            if e >= lo:  # Google: timeMin is a lower bound on the instance's end time
+                out.append(
+                    {
+                        "id": f"{event_id}_{s:%Y%m%dT%H%M%SZ}",
+                        "recurringEventId": event_id,
+                        "summary": ev.get("summary"),
+                        "start": {"dateTime": iso(s)},
+                        "end": {"dateTime": iso(e)},
+                    }
+                )
+            if len(out) == max_results:
+                break
+        return out
 
     def insert_event(self, cal_id: str, body: dict) -> dict:
         self.calls.append("insert")
@@ -204,6 +236,20 @@ class GoogleCalendar:
         req = self._svc.events().patch(calendarId=cal_id, eventId=event_id, body=body)
         return self._run("patch", req)
 
+    def list_masters(self, cal_id: str) -> list[dict]:
+        req = self._svc.events().list(calendarId=cal_id, singleEvents=False, maxResults=250)
+        return [e for e in self._run("list", req).get("items", []) if "recurrence" in e]
+
+    def instances(self, cal_id: str, event_id: str, time_min: str, max_results: int = 1):
+        req = self._svc.events().instances(
+            calendarId=cal_id,
+            eventId=event_id,
+            timeMin=time_min,
+            maxResults=max_results,
+            timeZone="UTC",
+        )
+        return self._run("instances", req).get("items", [])[:max_results]
+
     def delete_event(self, cal_id: str, event_id: str) -> None:
         self._run("delete", self._svc.events().delete(calendarId=cal_id, eventId=event_id))
 
@@ -314,6 +360,22 @@ class CalendarROM:
             "end": {"dateTime": iso(end), "timeZone": "UTC"},
         }
         self.backend.patch_event(self.ids["trace"], event_id, body)
+
+    def next_pc(self, pc: str) -> tuple[str | None, str | None]:
+        """PC incrementer: ask Google's recurrence engine for the occurrence after PC's.
+
+        Returns (next PC, its occurrence date); (None, None) when there is no next occurrence.
+        """
+        day = isa.PC_OCCURRENCE[pc]
+        after = f"{day}T{isa.PC_EVENT['ends_at']}:01Z"  # just after occurrence PC ends
+        items = self.backend.instances(self.ids["pc"], self.ids["pc_event"], after, 1)
+        if not items:
+            return None, None
+        nxt_day = minute_key(items[0]["start"]["dateTime"])[:10]
+        nxt = isa.PC_BY_DATE.get(nxt_day)
+        if nxt is None:
+            raise CalendarError(f"PC occurrence {nxt_day} is not in pc_table.json")
+        return nxt, nxt_day
 
     def last_trace_end(self, since_day: str) -> datetime | None:
         """End of the latest trace event (used once at start-up to pick the next run's day)."""

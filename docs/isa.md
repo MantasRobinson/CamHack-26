@@ -53,8 +53,8 @@ playlist, data lives in the RAM playlist. Any other address is `BAD_ADDRESS`.
 | F | `HLT` | - | - | stop | - |
 
 - Unused fields are 0. A jump target `addr` is an instruction index (PC value).
-- Every non-jump instruction ends with PC ← PC+1, performed by the Maps ALU (`ADD PC, 0x01`) and
-  written to 0x04. The ALU's flags from that add are discarded.
+- Every non-jump instruction ends with PC ← PC+1, performed by the **Calendar PC incrementer**
+  (below) and written to 0x04. The Maps ALU handles data arithmetic only (ADD, SUB, CMP).
 - Flags not listed are unchanged.
 - **N is the borrow / less-than flag; C is the ADD carry only.**
 - **IRQ** mirrors the input device's latch status ("a byte is waiting") whenever the CU writes FLAGS
@@ -76,7 +76,7 @@ column). The control unit executes the lines in order; it holds per-instruction 
 | `FLAGS_WRITE` | FLAGS ← F laid over the FLAGS byte read at fetch, IRQ from the input device; 16-entry table |
 | `DEV_READ <input\|disk> -> <latch>` | read a device |
 | `DEV_WRITE <output\|disk> <latch>` | write a device |
-| `PC_INC` | Maps ALU `ADD(PC, 0x01)` → 0x04; flags discarded |
+| `PC_INC` | Calendar PC incrementer: next occurrence of the recurring "PC" event → 0x04; `PC_OVERFLOW` after 0xFF |
 | `PC_LOAD ADDR` | 0x04 ← byte 1 |
 | `HALT` | stop |
 
@@ -85,6 +85,20 @@ column). The control unit executes the lines in order; it holds per-instruction 
 - `MEM_READ`/`MEM_WRITE` on 0x20..0x23 are routed to the devices by the memory-map table.
 - JZ and JN have no flag test in code: the Z1 (or N1) column's cell says `PC_LOAD ADDR`, the other
   columns say `PC_INC`. The flags only choose which calendar day is read.
+## PC incrementer (Google Calendar)
+
+- Calendar "OoS-8 PC" holds one recurring event, title "PC": `FREQ=DAILY;COUNT=256` from
+  2001-02-01 09:00 UTC, 1 hour long. Occurrence k represents PC value k.
+- `components/control_calendar/pc_table.json` (generated once, committed) maps PC hex ↔ occurrence
+  date: 0x00 = 2001-02-01, 0x06 = 2001-02-07, 0xFF = 2001-10-14.
+- `PC_INC` looks up PC's date, calls `events.instances` with `timeMin` just after that occurrence
+  ends and `maxResults=1`, and maps the returned occurrence's date back to a PC value. Google's
+  recurrence engine does the +1; there is no date arithmetic at run time. No occurrence after
+  0xFF is `PC_OVERFLOW`.
+- Why Calendar and not the ALU: real CPUs advance the program counter with a dedicated incrementer inside the control unit rather than the ALU. In OoS-8 that incrementer is Google Calendar's recurrence engine. It also removes about 5 s of Maps latency from every instruction.
+
+## Build source
+
 - The build source is `components/control_calendar/microcode.yaml`; at run time the CU reads only
   the Calendar.
 
@@ -116,6 +130,8 @@ done:   HLT
 - **Instructions added**: `LDP`, `STP` (register-indirect), `CMP`, `JN`, `DSK`.
 - **I/O**: IN/OUT took no register and went to n8n routes; now `IN Rd`/`OUT Rs` plus memory-mapped
   I/O at 0x20..0x23. The disk is reachable from programs (0x22/0x23, `DSK`).
+- **PC increment**: was `PC += 2` through the ALU (or a `NEXT_PC` table); now the Calendar
+  recurrence engine (`PC_INC`). The Maps ALU only does data arithmetic.
 - **Control unit**: n8n → Google Calendar microcode (`GCAL_CU`, port 8000). The ALU was a "Sheets ALU"
   in an older draft; it is the Google Maps ALU.
 - **Not yet ported**: `cpu/` (reference emulator, assembler) and `chatinput/compiler.py` still emit

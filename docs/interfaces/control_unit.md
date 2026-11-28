@@ -15,7 +15,7 @@ micro-ops written in it. Our code never decides what an instruction does: the Ca
 
 ```json
 {"component": "GCAL_CU", "state": "idle", "sync_mode": "SYNC", "clock": "manual",
- "calendar": "fake",
+ "calendar": "fake", "pc_incrementer": "fake",
  "subsystems": {"alu": "live", "memory": "mock", "disk": "mock", "input": "mock", "output": "live"}}
 ```
 
@@ -24,6 +24,8 @@ micro-ops written in it. Our code never decides what an instruction does: the Ca
 - `clock`: `"wikipedia"` (ticks arrive on `POST /tick`) | `"manual"` (only the Step button).
   The CU never generates ticks itself.
 - `calendar`: `"ok"` (real Google Calendar) | `"fake"` (in-memory fake) | `"down"`.
+- `pc_incrementer`: `"calendar"` (Google's recurrence engine) | `"fake"` (the fake calendar's
+  recurrence expansion).
 - Each subsystem: `"live"` | `"mock"` | `"down"`.
 
 ## `GET /state`
@@ -127,6 +129,9 @@ running as mocks (e.g. `["memory", "disk", "input"]`), so mock data is never mis
 | `control`| `{action, health}` after every successful `POST /control` |
 
 - `cycle_id` in `tick` is the clock's counter; in all other messages it is the CU's `cu_cycle_id`.
+- `PC_INC` `micro` messages (status `done`) also carry `occurrence_date` (`"2001-02-07"`) and
+  `calendar_latency_ms` (the `events.instances` call alone); `detail` reads
+  `"Calendar next occurrence: 2001-02-07 -> PC 0x06"`.
 - `micro.status` `"skipped"` is a guarded line (e.g. the DSK mode not selected).
 - `micro.detail` is a short human string, e.g. `"R1 <- RAM[0x01] = 0x01"` or
   `"Maps ADD 0x01 + 0x00 = 0x01 (Z0 N0 C0, 4210 ms, google)"`.
@@ -144,6 +149,7 @@ Error codes (in `error` messages and `POST /control` errors):
 | `ALU_ERROR`      | the ALU returned an error (its code is in the message); no value is used |
 | `SUBSYSTEM_DOWN` | an adapter could not reach its component |
 | `CALENDAR_ERROR` | Calendar API failure after backoff |
+| `PC_OVERFLOW`    | `PC_INC` at PC 0xFF: the PC event has no later occurrence |
 | `NO_PROGRAM`     | unknown program name (HTTP 404) |
 | `HALTED`         | `run` while halted: `reset` or `load` first (HTTP 409) |
 | `BAD_REQUEST`    | unknown action or sync mode (HTTP 422) |
@@ -163,11 +169,15 @@ Three calendars in the dedicated account, created by `scripts/setup_calendar.py`
 - **OoS-8 Decoder ROM** — 64 cell events in the week of 2001-01-01 (calendar time zone UTC).
   Title: short text; description: one micro-op per line; `colorId` by unit.
 - **OoS-8 IR** — one event, patched onto the cell being decoded.
+- **OoS-8 PC** — the PC incrementer: one recurring event "PC", `FREQ=DAILY;COUNT=256` from
+  2001-02-01 09:00 UTC; occurrence k is PC k (`pc_table.json`). `PC_INC` = `events.instances`
+  after PC's occurrence, `maxResults=1`.
 - **OoS-8 Trace** — one event per executed instruction, 1 real second = 1 calendar minute
   (`trace_scale`), on a per-run trace day (2001-01-08 onward). A run that spills past midnight
   continues into the next day; the next run starts on the day after the last trace event.
 
-Per instruction: 1 decode read, 1 IR patch, 1 trace insert, 1 trace patch.
+Per instruction: 2 reads (decode `events.list`, `PC_INC` `events.instances`; jumps use
+`PC_LOAD` and skip the second) and 3 writes (IR patch, trace insert, trace patch).
 
 ## Integration notes
 

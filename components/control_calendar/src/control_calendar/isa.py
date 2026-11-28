@@ -109,3 +109,21 @@ def canonical(value: object) -> str | None:
 
 def flags_dict(flags: tuple[bool, bool, bool, bool]) -> dict[str, bool]:
     return dict(zip(FLAG_NAMES, flags, strict=True))
+
+
+# PC incrementer: PC value k <-> date of occurrence k of the recurring "PC" event (committed table,
+# generated once by scripts/build_pc_table.py). No date arithmetic at run time.
+def _load_pc_table() -> dict:
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "pc_table.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+PC_TABLE = _load_pc_table()
+PC_EVENT: dict[str, str] = PC_TABLE["event"]
+PC_OCCURRENCE: dict[str, str] = PC_TABLE["occurrence_date"]  # "0x06" -> "2001-02-07"
+PC_BY_DATE: dict[str, str] = {d: pc for pc, d in PC_OCCURRENCE.items()}
+if tuple(PC_OCCURRENCE) != BYTES or len(PC_BY_DATE) != 256:
+    raise RuntimeError("pc_table.json must map 0x00..0xFF to 256 distinct dates")

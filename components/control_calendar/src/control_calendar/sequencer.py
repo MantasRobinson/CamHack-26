@@ -37,6 +37,7 @@ class Ctx:
     written: str | None = None
     halted: bool = False
     timings: list[str] = field(default_factory=list)
+    extra: dict = field(default_factory=dict)  # extra fields for the current micro message
 
 
 def decode_fields(word: tuple[str, str]) -> dict:
@@ -343,10 +344,12 @@ class Machine:
             return
         self.emit("micro", {**base, "status": "start", "detail": "", "latency_ms": None})
         t = time.monotonic()
+        ctx.extra = {}
         detail = self._handlers[m.op](ctx, *m.args)
         ms = round((time.monotonic() - t) * 1000, 1)
         ctx.timings.append(f"{index}. {m.text} · {ms} ms · {detail}")
-        self.emit("micro", {**base, "status": "done", "detail": detail, "latency_ms": ms})
+        self.emit("micro", {**base, "status": "done", "detail": detail, "latency_ms": ms,
+                            **ctx.extra})  # fmt: skip
 
     # ---- micro-op handlers ------------------------------------------------------------------
 
@@ -431,10 +434,16 @@ class Machine:
         return f"{dev} <- {latch} = {value} · {out}"
 
     def _pc_inc(self, ctx: Ctx) -> str:
-        r = self.subs.alu.op("ADD", ctx.pc, isa.ONE, ctx.sync_mode, ctx.cycle_id)
-        self.subs.memory.write(isa.PC_ADDR, r.data)  # the ALU's flags are discarded
-        ctx.pc_next = r.data
-        return f"Maps ADD {ctx.pc}, 0x01 = {r.data} -> PC ({r.latency_ms} ms, {r.backend})"
+        """The PC incrementer is Google Calendar's recurrence engine, not the ALU."""
+        t = time.monotonic()
+        nxt, day = self.rom.next_pc(ctx.pc)
+        ms = round((time.monotonic() - t) * 1000, 1)
+        ctx.extra = {"occurrence_date": day, "calendar_latency_ms": ms}
+        if nxt is None:
+            raise CuError("PC_OVERFLOW", f"no PC occurrence after {ctx.pc}")
+        self.subs.memory.write(isa.PC_ADDR, nxt)
+        ctx.pc_next = nxt
+        return f"Calendar next occurrence: {day} -> PC {nxt}"
 
     def _pc_load(self, ctx: Ctx, _operand: str) -> str:
         self.subs.memory.write(isa.PC_ADDR, ctx.fields["B1"])

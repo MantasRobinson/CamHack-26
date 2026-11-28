@@ -74,6 +74,7 @@ def create_app(machine: Machine, hub: Hub) -> FastAPI:
             "sync_mode": machine.sync_mode,
             "clock": machine.clock,
             "calendar": machine.rom.kind,
+            "pc_incrementer": "calendar" if machine.rom.kind == "ok" else "fake",
             "subsystems": machine.subs.health(),
         }
 

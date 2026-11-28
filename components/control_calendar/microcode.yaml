@@ -7,6 +7,9 @@
 # Each row: opcode, mnemonic, unit (sets the colour), title, micro (one micro-op per line).
 # `columns` overrides the micro program for some flag columns (only JZ and JN have it).
 # Column keys: Z0N0 (Mon 2001-01-01), Z1N0 (Tue), Z0N1 (Wed), Z1N1 (Thu).
+#
+# PC_INC is the Calendar PC incrementer (next occurrence of the recurring "PC" event in
+# "OoS-8 PC"), not the Maps ALU. ALU lines are data arithmetic only (ADD, SUB, CMP).
 
 colors:          # Google Calendar event colorId per unit
   nop: "8"       # Graphite
@@ -21,7 +24,7 @@ rows:
   - opcode: "0x0"
     mnemonic: NOP
     unit: nop
-    title: "NOP · PC+1"
+    title: "NOP · Calendar PC+1"
     micro:
       - PC_INC
 

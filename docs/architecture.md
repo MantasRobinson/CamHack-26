@@ -35,7 +35,7 @@ It fits the theme on three levels:
 - **Architecture:** OoS-8 ISA v1, an 8-bit register machine. The full reference is [isa.md](isa.md), which is the single source of truth.
 - **Data word:** 8 bits, unsigned 0–255, hex strings `"0x00"`..`"0xFF"` on the bus. Arithmetic wraps mod 256 (inside the Maps ALU).
 - **Registers:** R0..R3, PC, SP and FLAGS live in RAM (0x00..0x06), so glue code keeps no machine state.
-- **Instruction format:** fixed 16-bit instructions. Byte 0 = `[opcode:4][r:4]`, byte 1 = immediate, address, second register or mode. PC counts instructions and advances by 1 (through the Maps ALU) after every non-jump instruction.
+- **Instruction format:** fixed 16-bit instructions. Byte 0 = `[opcode:4][r:4]`, byte 1 = immediate, address, second register or mode. PC counts instructions and advances by 1 after every non-jump instruction, through the Calendar PC incrementer (§4.2).
 - **Harvard memory:** instructions are fetched by PC from the Spotify ROM playlist (instruction k at tracks 4k..4k+3); data lives in the 32-byte Spotify RAM.
 - **Core architectural rule:** glue code (the Calendar control unit plus thin protocol adapters) only does format transcoding and API routing, through fixed lookup tables. It does no arithmetic on data values, stores no machine state and generates no internal clock. Arithmetic is allowed only on timing telemetry.
 
@@ -144,6 +144,7 @@ Every data transfer across the PC uses this uniform envelope:
 - **How it decodes:** three calendars in a dedicated account.
   - **Decoder ROM:** a microcode grid in the week of Mon 2001-01-01 (UTC). Row = opcode (08:00 + 30 min × opcode, from a 16-entry table); column = flags (Mon Z0 N0, Tue Z1 N0, Wed Z0 N1, Thu Z1 N1, from a 4-entry table). Each of the 64 cells is one event whose description is a micro-op program, one per line. Only the JZ and JN rows differ between columns, so a conditional jump is just reading a different day.
   - **IR:** one event patched onto the cell being decoded, so the Week view shows the selected cell.
+  - **PC incrementer:** calendar "OoS-8 PC" holds one recurring event (`FREQ=DAILY;COUNT=256` from 2001-02-01 09:00 UTC); occurrence k is PC value k through a committed 256-entry table. `PC_INC` asks `events.instances` for the first occurrence after PC's, so Google's recurrence engine does the +1. Why Calendar and not the ALU: real CPUs advance the program counter with a dedicated incrementer inside the control unit rather than the ALU. In OoS-8 that incrementer is Google Calendar's recurrence engine. It also removes about 5 s of Maps latency from every instruction.
   - **Trace:** one event per executed instruction, from dispatch to retirement, scaled 1 real second = 1 calendar minute on a per-run trace day. Overlapping blocks in ASYNC are real hazards.
 
 Fetch-Decode-Execute Pipeline (per accepted clock edge):
@@ -152,12 +153,12 @@ Fetch-Decode-Execute Pipeline (per accepted clock edge):
 2. **Fetch:** instruction PC from the Spotify ROM; split the two bytes into fields with fixed tables (no shifts or masks).
 3. **Decode:** opcode → row time, (Z, N) → column day; patch the IR event; read that one cell fresh from Calendar (`events.list` on its 30-minute window) and parse its micro-ops. A missing or unparseable cell is `DECODE_FAILED`. The CU never reads `microcode.yaml` at run time.
 4. Insert the trace event.
-5. **Execute:** an interpreter with one handler per micro-op (`MEM_READ`, `MEM_WRITE`, `LOAD_IMM`, `ALU`, `FLAGS_WRITE`, `DEV_READ`, `DEV_WRITE`, `PC_INC`, `PC_LOAD`, `HALT`) runs the cell's lines in order. `PC_INC` is Maps `ADD(PC, 0x01)`.
+5. **Execute:** an interpreter with one handler per micro-op (`MEM_READ`, `MEM_WRITE`, `LOAD_IMM`, `ALU`, `FLAGS_WRITE`, `DEV_READ`, `DEV_WRITE`, `PC_INC`, `PC_LOAD`, `HALT`) runs the cell's lines in order. `PC_INC` is the Calendar recurrence engine; the Maps ALU handles data arithmetic only (ADD, SUB, CMP).
 6. **Retire:** patch the trace event's end and broadcast the new state.
 
 - **SYNC (default):** a busy lock; ticks that arrive while busy are dropped and counted (clock gating).
 - **ASYNC:** every tick starts a cycle at once; cycles really race on PC and RAM. Overlapping cycles and two cycles fetching the same PC are reported as hazards, never hidden.
-- **Budget:** per instruction 1 decode read, 1 IR patch, 1 trace insert, 1 trace patch; exponential backoff on 403/429.
+- **Budget:** per instruction 2 reads (decode, `PC_INC`) and 3 writes (IR patch, trace insert, trace patch); exponential backoff on 403/429.
 - **Loading programs:** `tools/assemble.py` assembles offline; `POST /control {"action": "load"}` writes the words to ROM through the memory subsystem and resets PC to 0x00.
 
 ### 4.3 Arithmetic Logic Unit (ALU) — Google Maps (MAPS_ALU)
