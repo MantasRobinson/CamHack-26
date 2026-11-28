@@ -1,29 +1,46 @@
-# Spotify RAM & ROM Subsystem (`memory_spotify`)
+# Spotify Pure-RAM Subsystem (`memory_spotify`)
 
-Runtime memory service and OOS-8 v0.1.1 assembler backed by Spotify playlists.
-Every byte is stored as a pair of Spotify track URIs representing its high and low hex nibbles.
+Runtime, flat byte-addressable RAM service backed by a Spotify playlist for the external OOS-8 CPU and control unit.
+Every 8-bit byte at address `addr` is stored as a pair of Spotify track URIs representing its high and low hex nibbles.
 
----
-
-## 1. Song Hex-Nibble Encoding (`lut.json`)
-
-`lut.json` holds an ordered 16-entry array of distinct Spotify track URIs corresponding to hex nibbles `0x0`–`0xF`.
-
-- **Address Mapping:** Memory byte address `addr` (`0x00`–`0x2F`) occupies two adjacent playlist slots:
-  - High nibble (bits 7–4): playlist slot `2 * addr`
-  - Low nibble (bits 3–0): playlist slot `2 * addr + 1`
-- **Bank Geometry:** Default `BANK_SIZE=48` bytes (`0x00`–`0x2F`) = **96 tracks**. Because Spotify's playlist `/items` endpoint supports up to 100 tracks per request, the entire 48-byte bank fits in a single `GET` and a single `PUT` with zero pagination, and aligns cleanly with 48-byte disk sectors.
-- **Zero Glue-Code Math:** `spotify_mem.py` precomputes static lookup tables (`BYTE_TO_TRACKS`, `TRACKS_TO_BYTE`, `BYTE_TO_HEX`, `ADDR_TO_SLOTS`, `OPCODE_META`) at startup from `lut.json`. No arithmetic is performed on user-program data at runtime.
-
-### Spotify 2026 API Compliance
-
-- Always uses `/v1/playlists/{id}/items` (never the deprecated `/tracks` endpoint).
-- Never uses `DELETE` by track URI (which removes all duplicate copies of that nibble song across the playlist).
-- Every single-byte write (`PUT /mem/{addr}`) performs an **atomic full-bank `GET` → splice → `PUT` replacement**.
+*(Note: `oos8_asm.py`, `countdown.asm`, and `programs/` are standalone test/demo utilities only; at runtime this subsystem acts purely as byte-addressable RAM for the external CPU and other components.)*
 
 ---
 
-## 2. OOS-8 v0.1.1 ISA & `countdown.asm` Layout
+## 1. Revised Pure-RAM Specification (Spotify 2026 Web API)
+
+### Encoding Scheme: 16-Track Nibble-Pair LUT (`lut.json`)
+
+- `lut.json` holds a fixed, bijective 16-entry array of distinct Spotify Track URIs representing hex nibbles `0x0`–`0xF`.
+- **Address Mapping:** Every 8-bit byte at memory address `addr` occupies two adjacent playlist slots:
+  - High nibble (bits 7–4): playlist index `2 * addr`
+  - Low nibble (bits 3–0): playlist index `2 * addr + 1`
+- **Bank Geometry & Architecture:**
+  - **Flat Pure RAM (`MEMORY_LAYOUT=unified`, default):** A single playlist acts as flat, byte-addressable RAM (`0x00`–`0x2F` = 48 bytes / 96 tracks by default, matching 48-byte disk sectors; configurable `2..50` via `BANK_SIZE`, e.g., `32` bytes / 64 tracks, plus optional Bank 1 via `SPOTIFY_RAM_BANK1_PLAYLIST_ID`).
+  - **No Zero-Page Partition:** All addresses `0x00..bank_size-1` are uniform general-purpose RAM (registers live in the external CPU/control unit).
+  - **Static Lookup Tables (Zero Runtime Math):** `spotify_mem.py` precomputes static tables (`BYTE_TO_TRACKS`, `TRACKS_TO_BYTE`, `BYTE_TO_HEX`, `ADDR_TO_SLOTS`, `ADDR_NEXT`) at startup from `lut.json` so runtime reads/writes perform zero bitwise/arithmetic operations.
+
+### Memory Access Operations & Spotify 2026 API Safeguards
+
+- **Endpoint Compliance (2026):** Always uses `/v1/playlists/{id}/items` (never the deprecated `/tracks` endpoint) and reads `entry["item"]` (falling back to `entry["track"]`).
+- **Init / Reset (`POST /mem/init`):** `PUT /v1/playlists/{ram_playlist_id}/items` with `2 * bank_size` copies of `LUT[0x0]` (zero-fills the entire bank in one request).
+- **Targeted Random-Access Read (`GET /mem/{addr}`):**
+  1. Calls `GET /v1/playlists/{ram_playlist_id}/items?offset={2*addr}&limit=2` (fetches only the 2 tracks for `addr`).
+  2. Looks up `(hi_uri, lo_uri)` in `TRACKS_TO_BYTE` to decode the byte.
+  3. Captures `snapshot_id` (falling back to `GET /v1/playlists/{ram_playlist_id}?fields=snapshot_id` if omitted by `/items`) for `stale_read` coherence tracking.
+- **Safe Atomic Bank-Replace Write (`PUT /mem/{addr}`):**
+  - Never uses `DELETE` by track URI (which deletes every matching nibble song across the whole playlist).
+  1. `GET /v1/playlists/{ram_playlist_id}/items?limit=100&offset=0` to fetch the bank URI array.
+  2. Splice `BYTE_TO_TRACKS[value]` into indices `2 * addr` and `2 * addr + 1`.
+  3. `PUT /v1/playlists/{ram_playlist_id}/items` with the full updated URI array.
+- **Coherence Modes (`SYNC` vs. `ASYNC`) & Failover:**
+  - `SYNC`: Holds a per-bank write lock around RMW and polls `snapshot_id` after `PUT` until it advances.
+  - `ASYNC`: Skips the write lock and barrier, exposing authentic Spotify eventual-consistency `stale_read: true` reads and concurrent RMW lost updates.
+  - **1-Switch Mock & 429 Failover:** `MOCK_MODE=true` uses an in-memory bank with simulated CDN lag; live HTTP `429 QUOTA_EXCEEDED` automatically fails over to mock mode with identical JSON schemas.
+
+---
+
+## 2. Optional Test / Demo ISA Reference (`oos8_asm.py`, Standalone Only)
 
 Every instruction is fixed 2 bytes: `[opcode][operand]` (`PC` advances by 2 per instruction; 0-operand instructions encode `operand = 0x00`).
 
