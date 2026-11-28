@@ -3,9 +3,13 @@
 Supersedes v1 (waypoint, bit-serial design).
 
 The ALU is a number line on the Eyre Highway with zero at Border Village (P0, WA/SA border).
-`W[k]` and `E[k]` (k = 0..255, plus E[256]) are points k units west and east of P0, measured
-along the road in Google Maps. `S[k] = E[k + 1]` are the SUB/CMP points: a westbound route cannot
-stop at P0 (Google loops through Eucla, west of the WA border checkpoint), so SUB never uses it.
+`W[k]` (k = 0..255) and `E[k]` (k = 0..258) are points k units west and east of P0, measured
+along the road in Google Maps. `S[k] = E[k + 3]` are the SUB/CMP points: a westbound route cannot
+stop at P0 (Google loops through Eucla, west of the WA border checkpoint), and from E[1..2] Google
+gives no compass heading ("Head toward Old Eyre Hwy"), so SUB uses neither.
+Two other stretches (S83–S88 "Head toward Koonalda Rd", S138–S140 "Head toward Cook Rd") also
+lack a compass heading; there SUB loads the reverse route `S[B] → S[A]` and flips its heading
+through the fixed `FLIP` table. If both ends lack a heading the result is `AMBIGUOUS`.
 Individual points may be moved up to 150 m off a junction or "Head toward" stretch; the moves are
 logged in `number_line.json` provenance.
 Google Maps measures a driving route between two points; our code only picks the points,
@@ -82,7 +86,7 @@ Errors never produce values.
 | `displayed_text`                | str           | distance as shown in the panel, e.g. `"197 km"`               |
 | `units`                         | int           | `round(distance_m_a / unit_m)`                                |
 | `residual_m`                    | float         | `distance_m_a − units · unit_m`                               |
-| `heading_text`                  | str           | first maneuver text                                           |
+| `heading_text`                  | str           | first maneuver text (`"… \| reverse: …"` when the reverse route gave the sign) |
 | `roads`                         | str[]         | road names in the selected route's directions                 |
 | `latency_ms_a`, `latency_ms_b`  | int \| null   | load-to-accepted-reading time per window (`_b` null in ASYNC) |
 | `stale_retries`                 | int           | readings rejected as stale (URL mismatch or unstable)         |
@@ -112,7 +116,7 @@ the displayed text, in km. `null` per window until it has run; `{}` for backends
 ```json
 {"p0": [-31.64, 129.00], "p0_name": "Border Village", "unit_m": 1000,
  "time_zones": {"W": "Australia/Eucla", "E": "Australia/Adelaide"},
- "W": [[lat, lng], "... x256"], "E": [[lat, lng], "... x257"], "S": [[lat, lng], "... x256"]}
+ "W": [[lat, lng], "... x256"], "E": [[lat, lng], "... x259"], "S": [[lat, lng], "... x256"]}
 ```
 
 ## `WS /ws`

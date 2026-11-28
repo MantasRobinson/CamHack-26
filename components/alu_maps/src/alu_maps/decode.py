@@ -35,6 +35,11 @@ def heading_of(heading_text: str) -> str:
     return found[0]
 
 
+def has_heading(r: Reading) -> bool:
+    """True if the first maneuver names a compass direction ("Head toward X" does not)."""
+    return any(w in tables()["COMPASS"] for w in re.findall(r"[a-z]+", r.heading_text.lower()))
+
+
 def check_route(r: Reading, allowed: frozenset[str] = GOOGLE_ROADS) -> None:
     """Reject anything that is not the Eyre Highway (e.g. the unsealed Old Eyre Highway)."""
     if r.zero:
@@ -67,8 +72,14 @@ def units_of(r: Reading, unit_m: float) -> tuple[int, float]:
     return units, residual
 
 
-def decode(op: str, r: Reading, unit_m: float, backend=None) -> tuple[dict, int, float]:
-    """(table row, units, residual_m) for one reading."""
+def decode(
+    op: str, r: Reading, unit_m: float, backend=None, reverse: Reading | None = None
+) -> tuple[dict, int, float]:
+    """(table row, units, residual_m) for one reading.
+
+    reverse: the same route driven backwards, used for the SUB sign when Google gives no compass
+    heading from the origin ("Head toward Koonalda Rd"); its heading is flipped by the FLIP table.
+    """
     check_route(r, backend.allowed_roads if backend else GOOGLE_ROADS)
     if r.zero:
         units, residual = 0, 0.0
@@ -79,7 +90,15 @@ def decode(op: str, r: Reading, unit_m: float, backend=None) -> tuple[dict, int,
         if not 0 <= units < len(rows):
             raise AluError("AMBIGUOUS", f"ADD read {units} units, outside the table")
         return rows[units], units, residual
-    key = f"{units}:zero" if r.zero else f"{units}:{heading_of(r.heading_text)}"
+    if r.zero:
+        key = f"{units}:zero"
+    elif has_heading(r) or reverse is None:
+        key = f"{units}:{heading_of(r.heading_text)}"
+    else:
+        check_route(reverse, backend.allowed_roads if backend else GOOGLE_ROADS)
+        if units_of(reverse, unit_m)[0] != units:
+            raise AluError("AMBIGUOUS", f"reverse route disagrees: {reverse.distance_m:.0f} m")
+        key = f"{units}:{tables()['FLIP'][heading_of(reverse.heading_text)]}"
     row = tables()["SUB"].get(key)
     if row is None:
         raise AluError("AMBIGUOUS", f"{op} reading {key!r} is not in the SUB table")

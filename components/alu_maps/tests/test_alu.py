@@ -300,3 +300,33 @@ def test_toward_old_eyre_landmark_is_allowed_for_add():
     body = '[[3997,"4.0 km",0]],[[2,["Head toward "]],[2,["Old Eyre Hwy",1]]]'
     row, units, _ = decode("ADD", reading_from(body, ["National Highway A1"]), NL.unit_m)
     assert units == 4 and row["data"] == "0x04"
+
+
+def toward_from(indices: set[int]):
+    """Fault: SUB origins S[k] for k in indices give 'Head toward X' (no compass), as on Google."""
+    toward = {NL.point("S", k) for k in indices}
+
+    def fault(w, r):
+        o = next(
+            (p for p in toward if r.url.split("origin=")[1].startswith(f"{p[0]},{p[1]}&")), None
+        )
+        return dataclasses.replace(r, heading_text="Head toward Koonalda Rd") if o else None
+
+    return fault
+
+
+def test_sub_sign_from_reverse_route():
+    a_lu, fake = alu(noise=0.0)
+    fake.faults.append(toward_from({86}))
+    for a, b, data, n in [(86, 3, "0x53", False), (86, 200, "0x8E", True)]:
+        r = run(a_lu.compute(req("SUB", a, b)))
+        assert (r.data, r.flags.N) == (data, n)
+        assert "reverse" in r.alu.heading_text
+
+
+def test_sub_both_in_toward_stretch_is_ambiguous():
+    a_lu, fake = alu(noise=0.0)
+    fake.faults.append(toward_from({86, 87}))
+    with pytest.raises(AluError) as e:
+        run(a_lu.compute(req("SUB", 86, 87)))
+    assert e.value.code == "AMBIGUOUS"

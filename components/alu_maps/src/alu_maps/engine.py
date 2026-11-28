@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import COMPONENT_DIR
 from .browser import MapsWindow, maps_url, same_point
-from .decode import GOOGLE_ROADS, decode, index_of
+from .decode import GOOGLE_ROADS, decode, has_heading, index_of
 from .models import (
     BACKEND_LABEL,
     AluDetail,
@@ -49,7 +49,7 @@ class NumberLine:
         self.unit_m = float(doc["unit_m"])
         self.points = {side: [tuple(p) for p in doc[side]] for side in "WES"}
         # Nominal signed position in units (east positive) of every point, for the fake backend.
-        offset = {"W": (-1, 0), "E": (1, 0), "S": (1, 1)}
+        offset = {"W": (-1, 0), "E": (1, 0), "S": (1, int(doc["s_offset"]))}
         self.position = {
             p: offset[side][0] * k + offset[side][1]
             for side in "WES"
@@ -357,6 +357,13 @@ class MapsALU:
             error={"code": err.code, "message": err.message},
         )
 
+    async def _reverse(self, op, window, r, o, d, sync) -> Reading | None:
+        """SUB/CMP only: load the route backwards when the forward one has no compass heading."""
+        if op == "ADD" or r is None or r.zero or has_heading(r):
+            return None
+        log.info("no compass heading in %r; loading the reverse route for the sign", r.heading_text)
+        return await self.backend.read(window, d, o, sync)
+
     async def compute(self, req: AluRequest) -> AluResponse:
         """Run one op. Raises AluError (BUSY, NOT_CALIBRATED, ...) — never invents a value."""
         if self.calibration is None:
@@ -385,10 +392,14 @@ class MapsALU:
             else:
                 ra, rb = await self.backend.read(0, o, d, req.sync_mode == "SYNC"), None
             stale += ra.stale_retries + (rb.stale_retries if rb else 0)
+            mode = req.sync_mode == "SYNC"
+            rev_a, rev_b = await asyncio.gather(
+                self._reverse(req.op, 0, ra, o, d, mode), self._reverse(req.op, 1, rb, o, d, mode)
+            )
             try:
-                row, units, residual = decode(req.op, ra, self.nl.unit_m, self.backend)
+                row, units, residual = decode(req.op, ra, self.nl.unit_m, self.backend, rev_a)
                 if rb is not None:
-                    row_b, units_b, _ = decode(req.op, rb, self.nl.unit_m, self.backend)
+                    row_b, units_b, _ = decode(req.op, rb, self.nl.unit_m, self.backend, rev_b)
             except AluError as e:
                 if e.code == "AMBIGUOUS" and ambiguous_left:
                     ambiguous_left -= 1
@@ -416,7 +427,9 @@ class MapsALU:
             displayed_text=ra.displayed_text,
             units=units,
             residual_m=round(residual, 1),
-            heading_text=ra.heading_text,
+            heading_text=ra.heading_text
+            if rev_a is None
+            else f"{ra.heading_text} | reverse: {rev_a.heading_text}",
             roads=ra.roads,
             tz_warning=ra.tz_warning,
             latency_ms_a=ra.latency_ms,

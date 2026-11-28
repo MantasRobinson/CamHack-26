@@ -129,7 +129,9 @@ def make_clear(junctions: list[float], clear_m: float):
     return clear
 
 
-async def google_correct(p0, place, clear, unit_m: float, n: int, cfg: dict, bcfg: dict) -> dict:
+async def google_correct(
+    p0, place, clear, unit_m: float, n: int, s_offset: int, cfg: dict, bcfg: dict
+) -> dict:
     """Re-space W/E so Google's own distance from P0 is k·unit_m at every checkpoint.
 
     place(side, chain_m) -> [lat, lng]; clear(side, chain_m) moves a chainage off junctions.
@@ -139,8 +141,8 @@ async def google_correct(p0, place, clear, unit_m: float, n: int, cfg: dict, bcf
 
     from alu_maps.browser import MapsWindow
 
-    # E has one extra point: SUB/CMP use S[k] = E[k + 1] so they never stop at P0.
-    size = {"W": n, "E": n + 1}
+    # E has s_offset extra points: SUB/CMP use S[k] = E[k + s_offset] (never P0, never E[1..2]).
+    size = {"W": n, "E": n + s_offset}
     ks_of = {side: [*range(25, n, 25), *range(n - 1, size[side])] for side in "WE"}
     knots = {side: ([0.0, (n - 1) * unit_m], [0.0, (n - 1) * unit_m]) for side in "WE"}
 
@@ -225,7 +227,7 @@ async def google_correct(p0, place, clear, unit_m: float, n: int, cfg: dict, bcf
 def main() -> None:
     full = tomllib.loads((ROOT / "config.toml").read_text(encoding="utf-8"))
     cfg = full["number_line"]
-    unit_m, n = float(cfg["unit_m"]), int(cfg["size"])
+    unit_m, n, s_off = float(cfg["unit_m"]), int(cfg["size"]), int(cfg["s_offset"])
     with httpx.Client(headers={"User-Agent": "oos8-alu-build/0.1"}) as client:
         snap = osrm(client, f"/nearest/v1/driving/{lnglat(tuple(cfg['p0_approx']))}")["waypoints"][
             0
@@ -246,12 +248,12 @@ def main() -> None:
         junctions = junction_chains(coords, cum, steps, s0)
         clear = make_clear(junctions, full["build"]["junction_clear_m"])
         fix = asyncio.run(
-            google_correct(p0, place, clear, unit_m, n, full["build"], full["browser"])
+            google_correct(p0, place, clear, unit_m, n, s_off, full["build"], full["browser"])
         )
         print(f"{len(junctions)} junctions; moved off junctions: {fix['moved']}")
         west = [place("W", c) for c in fix["W"]]
         east = [place("E", c) for c in fix["E"]]
-        for label, p in (("W[255]", west[-1]), ("E[256]", east[-1])):
+        for label, p in (("W[255]", west[-1]), (f"E[{len(east) - 1}]", east[-1])):
             if not on_road(client, p):
                 raise RuntimeError(f"{label} {p} is not on the {ROAD}")
     caiguna_lng = cfg["caiguna"][1]
@@ -279,13 +281,14 @@ def main() -> None:
         },
         "W": west,
         "E": east,
-        # S[k] = E[k + 1]: SUB/CMP points. Westbound routes cannot stop at P0 (the loop west of
-        # the WA border checkpoint), so SUB never uses it. scripts/scan_number_line.py may move
-        # individual S points afterwards and logs it under provenance.scan.
-        "S": east[1:],
+        # S[k] = E[k + s_offset]: SUB/CMP points. Westbound routes cannot stop at P0 (the loop
+        # west of the WA border checkpoint), and Google gives no compass heading from E[1..2]
+        # ("Head toward Old Eyre Hwy"), so SUB uses neither.
+        "s_offset": s_off,
+        "S": east[s_off : s_off + n],
     }
     (ROOT / "number_line.json").write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
-    print(f"P0 {doc['p0']}  W[255] {west[-1]}  E[255] {east[-1]}")
+    print(f"P0 {doc['p0']}  W[{len(west) - 1}] {west[-1]}  E[{len(east) - 1}] {east[-1]}")
 
 
 if __name__ == "__main__":

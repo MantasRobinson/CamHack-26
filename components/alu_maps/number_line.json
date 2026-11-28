@@ -356,6 +356,34 @@
     "heading_text": "Head northeast on National Highway 1"
    },
    {
+    "iteration": 0,
+    "side": "E",
+    "k": 257,
+    "chain_m": 257000.0,
+    "point": [
+     -31.417233,
+     131.628578
+    ],
+    "google_m": 256553.0,
+    "displayed_text": "257 km",
+    "residual_m": -447.0,
+    "heading_text": "Head northeast on National Highway 1"
+   },
+   {
+    "iteration": 0,
+    "side": "E",
+    "k": 258,
+    "chain_m": 258000.0,
+    "point": [
+     -31.421532,
+     131.637824
+    ],
+    "google_m": 257552.0,
+    "displayed_text": "258 km",
+    "residual_m": -448.0,
+    "heading_text": "Head northeast on National Highway 1"
+   },
+   {
     "iteration": 1,
     "side": "W",
     "k": 25,
@@ -667,13 +695,41 @@
     "iteration": 1,
     "side": "E",
     "k": 256,
-    "chain_m": 256446.0,
+    "chain_m": 256446.4,
     "point": [
-     -31.414852,
-     131.623456
+     -31.414854,
+     131.62346
     ],
     "google_m": 256000.0,
     "displayed_text": "256 km",
+    "residual_m": 0.0,
+    "heading_text": "Head northeast on National Highway 1"
+   },
+   {
+    "iteration": 1,
+    "side": "E",
+    "k": 257,
+    "chain_m": 257447.4,
+    "point": [
+     -31.419157,
+     131.632715
+    ],
+    "google_m": 257000.0,
+    "displayed_text": "257 km",
+    "residual_m": 0.0,
+    "heading_text": "Head northeast on National Highway 1"
+   },
+   {
+    "iteration": 1,
+    "side": "E",
+    "k": 258,
+    "chain_m": 258448.4,
+    "point": [
+     -31.42346,
+     131.641971
+    ],
+    "google_m": 258000.0,
+    "displayed_text": "258 km",
     "residual_m": 0.0,
     "heading_text": "Head northeast on National Highway 1"
    }
@@ -2731,19 +2787,20 @@
    131.614209
   ],
   [
-   -31.414852,
-   131.623456
+   -31.414854,
+   131.62346
+  ],
+  [
+   -31.419157,
+   131.632715
+  ],
+  [
+   -31.42346,
+   131.641971
   ]
  ],
+ "s_offset": 3,
  "S": [
-  [
-   -31.635305,
-   129.008577
-  ],
-  [
-   -31.633485,
-   129.018633
-  ],
   [
    -31.634757,
    129.029087
@@ -3757,8 +3814,16 @@
    131.614209
   ],
   [
-   -31.414852,
-   131.623456
+   -31.414854,
+   131.62346
+  ],
+  [
+   -31.419157,
+   131.632715
+  ],
+  [
+   -31.42346,
+   131.641971
   ]
  ]
 }

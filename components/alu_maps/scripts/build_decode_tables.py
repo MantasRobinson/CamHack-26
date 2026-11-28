@@ -27,6 +27,7 @@ def main() -> None:
         "ADD": add,
         "SUB": sub,
         "HEX_TO_INDEX": {hx(i): i for i in range(256)},
+        "FLIP": {"west": "east", "east": "west"},
         "COMPASS": {
             "west": "west",
             "northwest": "west",

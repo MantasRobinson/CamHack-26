@@ -4,6 +4,7 @@
 p0_approx = [-31.6411, 129.0003]  # beside Border Village, WA/SA border; snapped by build_number_line.py
 unit_m = 1000                     # finalised after the spike
 size = 256
+s_offset = 3                      # SUB/CMP use S[k] = E[k + s_offset] (see build_number_line.py)
 caiguna = [-32.2711, 125.4867]    # W side must stay inside UTC+8:45, which ends shortly east of here
 
 [browser]

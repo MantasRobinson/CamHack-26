@@ -6393,6 +6393,10 @@
 "0xFE": 254,
 "0xFF": 255
 },
+"FLIP": {
+"west": "east",
+"east": "west"
+},
 "COMPASS": {
 "west": "west",
 "northwest": "west",
