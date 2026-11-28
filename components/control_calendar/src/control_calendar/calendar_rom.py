@@ -117,6 +117,12 @@ class GoogleCalendar:
         from google_auth_oauthlib.flow import InstalledAppFlow
         from googleapiclient.discovery import build
 
+        try:  # use the OS certificate store (venue / corporate TLS proxies), as alu_maps does
+            import truststore
+
+            truststore.inject_into_ssl()
+        except ImportError:
+            pass
         creds = None
         if token_path.exists():
             creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
