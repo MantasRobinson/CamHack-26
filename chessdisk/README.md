@@ -1,0 +1,46 @@
+# chessdisk: a hard drive made of Lichess games
+
+Part of the Out-of-Sync Computer. Data is stored as the moves of chess games
+in a private Lichess study. Each chapter (game) is one disk sector.
+
+## How it works
+
+- **Encoding.** At each position, list the legal moves that don't end the game,
+  sorted by UCI. With `n` options, a move carries `floor(log2 n)` bits: read
+  that many bits as an index and play that move. Decoding replays the game.
+  This gives about 4–5 bits per ply, so a full 53-byte sector is about 90 plies.
+- **Sector record** (`chessdisk/sector.py`): `seq(2) | length(1) | next(1) | checksum(1) | payload(≤48)`.
+- **Drive** = one private study with up to 63 sector chapters (Lichess caps a
+  study at 64 chapters). Overwriting a sector uses the "replace chapter moves"
+  endpoint, so sectors are rewritable in place. Reading the whole drive takes one request.
+- **Files** are chains of sectors linked by `next`, like a tiny FAT.
+- **Out of sync.** Every write bumps the sector's sequence number, then re-reads
+  until Lichess serves that number back (read-after-write barrier). A torn
+  write fails the checksum. Stale reads are logged and counted.
+
+## Run it
+
+```
+python -m venv .venv
+.venv/Scripts/pip install -r requirements.txt     # (bin/ instead of Scripts/ on Mac/Linux)
+.venv/Scripts/python -m pytest -q
+
+python -m chessdisk encode "hi"      # show the game that stores "hi" (offline)
+python -m chessdisk demo             # full offline demo against a fake, lagging Lichess
+```
+
+To use the real Lichess, create a personal token at
+<https://lichess.org/account/oauth/token> with **study:read** and **study:write**:
+
+```
+export LICHESS_TOKEN=lip_...          # PowerShell: $env:LICHESS_TOKEN="lip_..."
+python -m chessdisk format --sectors 16   # creates a private study, saves its id to .chessdisk.json
+python -m chessdisk write 0 "hello"
+python -m chessdisk read 0
+python -m chessdisk put notes.txt --start 2
+python -m chessdisk get --start 2
+python -m chessdisk dump
+```
+
+The client sends one request at a time, at least 1 s apart, and waits 60 s on an
+HTTP 429, as the Lichess API docs ask. Creating a study is limited to 30 a day.
