@@ -584,8 +584,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--encoding",
         choices=sorted(ENCODINGS),
-        default="tile16",
-        help="Direction bytes: tile16 (GPU snake, UP=0xF0 DOWN=0x10) or grid8 (snake_swipe, UP=0xF8 DOWN=0x08)",
+        default="grid8",
+        help="Direction bytes: grid8 (snake_swipe, UP=0xF8 DOWN=0x08, FIFO) or tile16 (GPU snake, UP=0xF0 DOWN=0x10, joystick)",
     )
     ap.add_argument("--max-queue", type=int, default=None,
                     help="Turns that may wait for the CPU (default 2 joystick, 64 FIFO)")

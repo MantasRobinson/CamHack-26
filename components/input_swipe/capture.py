@@ -50,7 +50,7 @@ class CaptureConfig:
     visual_diff_threshold: float = 5.0
     after_snapshot_delay_s: float = 0.25
     headless: bool = False
-    encoding: str = "grid8"  # key of ENCODINGS (the CLI defaults to tile16)
+    encoding: str = "grid8"  # key of ENCODINGS
 
 
 @dataclass(slots=True)

@@ -20,8 +20,8 @@ OOS-8 input latch (`SWIPE_INPUT`, port `8005`), a drop-in for `control_calendar`
 
 | `--encoding` | Board | RIGHT | LEFT | DOWN | UP | Program | Mode |
 |---|---|---|---|---|---|---|---|
-| `tile16` (CLI default) | 16x8 GPU tile map | 0x01 | 0xFF | 0x10 | 0xF0 | `snake` | joystick |
-| `grid8` | 8x8 | 0x01 | 0xFF | 0x08 | 0xF8 | `snake_swipe` | FIFO |
+| `tile16` | 16x8 GPU tile map | 0x01 | 0xFF | 0x10 | 0xF0 | `snake` | joystick |
+| `grid8` (CLI default) | 8x8 | 0x01 | 0xFF | 0x08 | 0xF8 | `snake_swipe` | FIFO |
 
 - **Joystick** (real-time Snake): a read never blocks. It returns the next queued turn, else the
   current heading again (sticky; starts `RIGHT`, never `0x00`). A turn that repeats the heading or
@@ -49,13 +49,14 @@ On start the bot posts the buttons in that channel; the HUD's Discord line says 
 
 ```powershell
 .\.venv\Scripts\pip install -r components\input_swipe\requirements.txt
-.\.venv\Scripts\python -m components.input_swipe                     # tile16 joystick, Reels = right half
-.\.venv\Scripts\python -m components.input_swipe --bbox 960,0,960,1080   # Reels window: left,top,width,height
-.\.venv\Scripts\python -m components.input_swipe --headless --no-discord # no mouse hook, no bot: HUD pad only
-.\.venv\Scripts\python -m components.input_swipe --encoding grid8        # the 8x8 snake_swipe (FIFO)
+.\.venv\Scripts\python -m components.input_swipe --encoding tile16                         # GPU snake, Reels = right half
+.\.venv\Scripts\python -m components.input_swipe --encoding tile16 --bbox 960,0,960,1080   # Reels window: left,top,width,height
+.\.venv\Scripts\python -m components.input_swipe --encoding tile16 --headless --no-discord # no mouse hook, no bot: HUD pad only
+.\.venv\Scripts\python -m components.input_swipe                                           # the 8x8 snake_swipe (FIFO)
 ```
 
-`start_all.ps1` starts it on 8005 with `--encoding tile16` (headless, no Discord, with `-Mock`).
+`start_all.ps1` starts it on 8005 with `--encoding tile16` (`-ReelsBox` passes `--bbox`; headless,
+no Discord, with `-Mock`). The HUD image is exactly the region that steers.
 
 ## HTTP
 

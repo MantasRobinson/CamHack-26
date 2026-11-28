@@ -3,6 +3,7 @@ param(
     [switch]$SpotifyBackup,         # Spotify memory in its offline backup mode, the rest live
     [string]$TwitchChannel = "",    # input from Twitch chat instead of the Reels + Discord joystick
     [string]$GpuFpga = "",          # Basys 3 serial port, e.g. COM5; omit for the GPU emulator
+    [string]$ReelsBox = "",         # the Reels window: left,top,width,height (default: right half of the screen)
     [ValidateSet("wikipedia", "manual")]
     [string]$Clock = "wikipedia",   # manual: no Wikipedia clock, the dashboard's Run free-runs
     [switch]$NoBrowser
@@ -19,11 +20,14 @@ if (-not (Test-Path $Python)) {
 }
 
 # Repo-root .env (GPU_SHEETS_*, DISCORD_*, tokens): fills in variables not already set
+# (unset again on exit, so an edited .env takes effect on the next run in the same terminal)
 $envFile = Join-Path $RepoRoot ".env"
+$fromEnvFile = @()
 if (Test-Path $envFile) {
     foreach ($line in Get-Content $envFile) {
         if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$' -and -not (Test-Path "Env:$($Matches[1])")) {
             Set-Item "Env:$($Matches[1])" $Matches[2].Trim().Trim('"').Trim("'")
+            $fromEnvFile += $Matches[1]
         }
     }
 }
@@ -61,6 +65,7 @@ try {
         # the Snake joystick: Instagram Reels up/down, Discord buttons left/right (tile16 = GPU snake)
         $inArgs = @("-m", "components.input_swipe", "--port", "8005", "--encoding", "tile16")
         if ($Mock) { $inArgs += @("--headless", "--no-discord") }
+        if ($ReelsBox) { $inArgs += @("--bbox", $ReelsBox) }
         $inLabel = "  SWIPE_INPUT (Joystick) : http://127.0.0.1:8005/preview"
     }
     $procs += Start-Process -FilePath $Python -ArgumentList $inArgs -WorkingDirectory $RepoRoot -NoNewWindow -PassThru
@@ -106,6 +111,7 @@ finally {
     $env:MEMORY_LAYOUT = $prevMemLayout
     $env:SPOTIFY_MEM_PORT = $prevMemPort
     $env:GPU_SHEETS_ID = $prevSheet
+    foreach ($name in $fromEnvFile) { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
     foreach ($p in $procs) {
         if ($p -and -not $p.HasExited) {
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
