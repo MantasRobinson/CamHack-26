@@ -1,8 +1,8 @@
 ; Snake on the OoS-8 (ISA v1).
 ;
-; The board is the GPU's tile map, memory-mapped at 0x80..0xFF and held in Google Sheets: 16 x 8
+; The board is the GPU's tile map, memory-mapped at 0x80..0xFF and mirrored to Google Sheets: 16 x 8
 ; tiles, address 0x80 + row*16 + column, so one tile right is +0x01 and one tile down is +0x10.
-; Moving is one ADD on the Google Maps ALU, looking ahead (collision) is one LDP from the Sheet,
+; Moving is one ADD on the Google Maps ALU, looking ahead (collision) is one LDP from the GPU,
 ; and drawing is one STP.
 ;
 ; Trail trick: each body tile stores the heading the snake left it by (0x01 right, 0xFF left,
@@ -35,7 +35,7 @@ loop:   IN  R1              ; R1 = heading
         STP R2, R1          ; the old head becomes body and remembers the heading
         ADD R2, R1          ; R2 = the tile ahead                  (Google Maps)
         ST  R2, HEAD
-        LDP R3, R2          ; R3 = what is on it                   (Google Sheets)
+        LDP R3, R2          ; R3 = what is on it                   (GPU tile memory)
         LDI R1, HEADT
         STP R2, R1          ; draw the new head
         CMP R3, R0          ; empty?                               (Google Maps)

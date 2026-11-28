@@ -1,17 +1,18 @@
-"""gpu_sheets service (port 8007): POST bus frames in, the Sheet is the GPU's memory.
+"""gpu_sheets service (port 8007): POST bus frames in; the GPU runs them, the Sheet mirrors it.
 
   POST /gpu        canonical bus frame: {"op": "PUTC", "data": "0x48", "args": [...], "sync_mode"}
-                   -> appended to the Sheet's command buffer; SYNC waits until the GPU ran it.
-  POST /vram/read  {"addr": "0x95", "sync_mode"} -> {"data": tile byte}, read from the Sheet's
-                   "tiles" tab. SYNC first waits until every queued command is in the Sheet;
-                   ASYNC reads at once, so it can return a value from before a recent write.
+                   -> run on the GPU at once; logged to the Sheet's commands tab at the next publish.
+  POST /vram/read  {"addr": "0x95", "sync_mode"} -> {"data": tile byte}. SYNC reads the GPU's
+                   tile memory (current); ASYNC reads the Sheet's "tiles" tab, which lags by up
+                   to a publish (a real stale read) and shows hand edits.
   POST /mode       {"sync_mode": "SYNC" | "ASYNC"}  (ASYNC = single buffer, tearing visible)
   GET  /api/state  framebuffer, palette, recent commands, stats
   GET  /health     plain JSON
-  GET  /           local viewer (mirrors the Sheet)
+  GET  /           local viewer (live: the GPU's picture, ahead of the Sheet)
 
-The worker polls the Sheet's command buffer, runs queued rows on the GPU (FPGA or
-emulator), then writes status marks and, if the picture changed, the whole VRAM in one go.
+The worker publishes to the Sheet every poll_s: the picture, the tile map and the command log
+in one batchUpdate, so the game runs at CPU speed and the Sheet trails it by about a second.
+Every idle_poll_s it also runs rows typed into the commands tab by hand.
 """
 
 from __future__ import annotations
@@ -66,6 +67,13 @@ def _arg(text: str) -> int:
 
 
 class GpuService:
+    """The CPU's commands run on the GPU at once; the Sheet is a live mirror.
+
+    Every poll_s the worker publishes what changed in one batched write: the picture, the tile
+    map and a log row per command run since the last publish. Every idle_poll_s it also reads
+    the commands tab for rows typed in by hand and runs those.
+    """
+
     def __init__(self, sheet, gpu, *, sync_mode: str = "SYNC", poll_s: float = 1.0,
                  idle_poll_s: float = 5.0, log=print):
         self.sheet, self.gpu = sheet, gpu
@@ -73,22 +81,27 @@ class GpuService:
         self.gpu.set_sync_mode(sync_mode)
         self.poll_s = poll_s
         self.idle_poll_s = idle_poll_s
-        self._wake = threading.Event()
         self.log = log
         self.seq = 0
         self.recent: deque[dict] = deque(maxlen=60)
-        self.mirror = [[0] * WIDTH for _ in range(HEIGHT)]
-        self.tiles_mirror = [0] * NTILES
+        self.mirror = [[0] * WIDTH for _ in range(HEIGHT)]   # the picture as last published
+        self.tiles_mirror = [0] * NTILES                      # the tile map as last published
+        self.tiles_live = [0] * NTILES                        # the GPU's tile memory, now
+        self.live = self.mirror                               # the GPU's picture, now
         self.tears = 0
         self.errors = 0
-        self._done: dict[int, threading.Event] = {}
-        self._status: dict[int, str] = {}
-        self._lock = threading.Lock()
+        self._pending: list[list] = []     # command log rows not yet in the Sheet
+        self._dirty = False                # the picture or tiles changed since the last publish
+        self._fb_stale = False             # self.live is older than the GPU's picture
+        self._lock = threading.Lock()      # the fields above
+        self._gpu_lock = threading.Lock()  # one GPU (UART) conversation at a time
+        self._publish_lock = threading.Lock()
         self._stop = threading.Event()
 
     # ---- CPU side -------------------------------------------------------------------
-    def submit(self, op: str, args: list[int], *, sync_mode: str, note: str = "",
-               timeout_s: float = 120.0) -> dict:
+    def submit(self, op: str, args: list[int], *, sync_mode: str, note: str = "") -> dict:
+        """Run a command on the GPU now. SYNC and ASYNC both return once it ran; the Sheet
+        catches up at the next publish."""
         if op not in OPS:
             raise ValueError(f"unknown op {op!r}; known: {', '.join(OPS)}")
         if op in TILE_OPS and (not args or args[0] not in TILE_INDEX):
@@ -96,33 +109,24 @@ class GpuService:
         with self._lock:
             self.seq += 1
             seq = self.seq
-            ev = self._done[seq] = threading.Event()
         issued = now_ms()
-        row = self.sheet.append_command([seq, op, ",".join(str(a) for a in args), "queued", issued, "", note])
-        entry = {"seq": seq, "op": op, "args": args, "status": "queued", "issued_ms": issued,
-                 "row": row, "note": note}
+        status = self._run(op, args)
+        done = now_ms()
+        entry = {"seq": seq, "op": op, "args": args, "status": status, "issued_ms": issued,
+                 "done_ms": done, "row": None, "note": note}
+        with self._lock:
+            self._pending.append([seq, op, ",".join(str(a) for a in args), status, issued, done, note])
         self.recent.appendleft(entry)
-        self._wake.set()   # new work: poll now instead of waiting out the idle interval
-        if sync_mode == "SYNC" and not ev.wait(timeout_s):
-            return {**entry, "status": "timeout"}
-        return {**entry, "status": self._status.get(seq, "queued")}
+        return entry
 
-    def read_tile(self, addr: int, *, sync_mode: str, timeout_s: float = 120.0) -> int:
-        """A tile byte from the Sheet. SYNC is a read-after-write barrier: wait until every
-        queued command has run and been written back to the Sheet, then read."""
+    def read_tile(self, addr: int, *, sync_mode: str) -> int:
+        """SYNC: the GPU's tile memory, current. ASYNC: the Sheet's tiles tab, which lags by up
+        to a publish and shows hand edits (a real stale read)."""
         if addr not in TILE_INDEX:
             raise BadAddress(f"tile address {addr:#04x} is not in 0x80..0xFF")
         if sync_mode == "SYNC":
-            deadline = time.monotonic() + timeout_s
-            while True:
-                with self._lock:
-                    pending = bool(self._done)
-                if not pending:
-                    break
-                if time.monotonic() > deadline:
-                    raise TimeoutError("queued GPU commands did not reach the Sheet in time")
-                self._wake.set()
-                time.sleep(0.02)
+            with self._lock:
+                return self.tiles_live[TILE_INDEX[addr]]
         text = self.sheet.read_tile(addr)
         try:
             return to_byte(text)
@@ -130,77 +134,116 @@ class GpuService:
             raise BadTile(f"tiles!{TILE_A1[addr]} holds {text!r}, not a byte") from None
 
     # ---- GPU side ---------------------------------------------------------------------
+    def _run(self, op: str, args: list[int]) -> str:
+        with self._gpu_lock:
+            try:
+                changed = self.gpu.execute(op, args)
+                tiles = self.gpu.tile_map() if op in TILE_OPS else None
+                status = "done"
+            except GpuError as e:
+                changed, tiles, status = False, None, f"error: {e}"
+            with self._lock:
+                if status != "done":
+                    self.errors += 1
+                if tiles is not None:
+                    self.tiles_live = tiles
+                self._fb_stale |= changed
+                self._dirty |= changed or tiles is not None
+                if not self.gpu.double_buffer:
+                    self.tears += 1   # single-buffered: each command is visible as soon as it lands
+        return status
+
+    def _picture(self) -> list[list[int]]:
+        """The GPU's picture, read back only when it changed (an FPGA DUMP is ~70 ms)."""
+        with self._gpu_lock:
+            with self._lock:
+                stale = self._fb_stale
+                self._fb_stale = False
+            if stale:
+                fb = self.gpu.framebuffer()
+                with self._lock:
+                    self.live = fb
+            with self._lock:
+                return self.live
+
     def start(self) -> None:
         # publish the GPU's tile memory once, so a fresh Sheet's "tiles" tab is valid (and a
         # board that kept its memory shows what it really holds) before any tile command
-        self.tiles_mirror = self.gpu.tile_map()
+        with self._gpu_lock:
+            self.tiles_live = self.tiles_mirror = self.gpu.tile_map()
         self.sheet.commit([], None, self.tiles_mirror)
         threading.Thread(target=self._worker, daemon=True, name="gpu-worker").start()
 
     def _worker(self) -> None:
-        # Poll quickly while our own commands are waiting; otherwise only now and then
-        # (rows added to the Sheet by hand or by another writer still get picked up).
+        next_poll = 0.0
         while not self._stop.is_set():
             try:
-                self.poll_once()
+                if time.monotonic() >= next_poll:
+                    next_poll = time.monotonic() + self.idle_poll_s
+                    self.poll_once()
+                self.publish()
             except (SheetError, GpuError) as e:
                 self.errors += 1
                 self.log(f"[gpu] {e}")
                 time.sleep(5)
-            with self._lock:
-                busy = bool(self._done)
-            self._wake.wait(self.poll_s if busy else self.idle_poll_s)
-            self._wake.clear()
+            self._stop.wait(self.poll_s)
 
     def poll_once(self) -> int:
+        """Run the rows typed into the commands tab by hand (status "queued")."""
         queued = sorted(self.sheet.queued_commands(), key=lambda rw: _seq(rw[1][0]))
-        if not queued:
-            return 0
-        done, changed, tiles_changed = [], False, False
+        done = []
         for row_no, row in queued:
             # rows typed into the Sheet by hand may have no seq, lower case, or hex args
-            seq, op = _seq(row[0]), row[1].strip().upper()
+            op, args, t0 = row[1].strip().upper(), [], now_ms()
             try:
+                if op not in OPS:
+                    raise ValueError(f"unknown op {op!r}")
                 args = [_arg(a) for a in row[2].split(",") if a.strip()] if row[2] else []
-                changed |= self.gpu.execute(op, args)
-                tiles_changed |= op in TILE_OPS
-                status = "done"
-            except (GpuError, ValueError) as e:
+                status = self._run(op, args)
+            except ValueError as e:
                 status = f"error: {e}"
                 self.errors += 1
             done.append((row_no, status, now_ms()))
-            self._status[seq] = status
-            if not self.gpu.double_buffer:
-                self.tears += 1   # single-buffered: each command is visible as soon as it lands
-        fb = self.gpu.framebuffer() if changed else None
-        tiles = self.gpu.tile_map() if tiles_changed else None
-        self.sheet.commit(done, fb, tiles)
-        if fb is not None:
-            self.mirror = fb
-        if tiles is not None:
-            self.tiles_mirror = tiles
-        for row_no, status, done_ms in done:
-            for e in self.recent:
-                if e["row"] == row_no:
-                    e["status"], e["done_ms"] = status, done_ms
-        with self._lock:
-            for row_no, row in queued:
-                ev = self._done.pop(_seq(row[0]), None)
-                if ev:
-                    ev.set()
+            self.recent.appendleft({"seq": _seq(row[0]), "op": op, "args": args, "status": status,
+                                    "issued_ms": t0, "done_ms": now_ms(), "row": row_no,
+                                    "note": row[6]})
+        if done:
+            self.publish(done)
         return len(done)
+
+    def publish(self, done: list[tuple[int, str, int]] = ()) -> None:
+        """One batched Sheet write: status marks for hand rows, the command log, the picture
+        and the tile map. Nothing if nothing changed."""
+        with self._publish_lock:
+            with self._lock:
+                log, self._pending = self._pending, []
+                dirty, self._dirty = self._dirty, False
+                tiles = self.tiles_live[:]
+            if not (done or log or dirty):
+                return
+            fb = self._picture() if dirty else None
+            try:
+                self.sheet.commit(list(done), fb, tiles if dirty else None, log)
+            except SheetError:
+                with self._lock:   # try again next time
+                    self._pending[:0] = log
+                    self._dirty |= dirty
+                raise
+            if dirty:
+                self.mirror, self.tiles_mirror = fb, tiles
 
     def set_mode(self, mode: str) -> None:
         self.sync_mode = mode
-        self.gpu.set_sync_mode(mode)
+        with self._gpu_lock:
+            self.gpu.set_sync_mode(mode)
 
     def state(self) -> dict:
-        return {"width": WIDTH, "height": HEIGHT, "palette": PALETTE, "framebuffer": self.mirror,
-                "tiles": self.tiles_mirror,
+        return {"width": WIDTH, "height": HEIGHT, "palette": PALETTE, "framebuffer": self._picture(),
+                "tiles": self.tiles_live[:],
                 "recent": list(self.recent)[:30], "sync_mode": self.sync_mode,
                 "gpu": self.gpu.label, "sheet": self.sheet.label, "sheet_url": self.sheet.url,
                 "stats": {"frames": self.gpu.frames, "executed": self.gpu.executed,
-                          "queued": sum(1 for e in self.recent if e["status"] == "queued"),
+                          "unpublished": len(self._pending),
                           "sheet_reads": self.sheet.reads, "sheet_writes": self.sheet.writes,
                           "single_buffer_draws": self.tears, "errors": self.errors}}
 
@@ -295,8 +338,6 @@ def make_handler(svc: GpuService):
                 return reply(400, None, {"code": "BAD_ADDRESS", "message": str(e)})
             except SheetError as e:
                 return reply(502, None, {"code": "SHEETS_ERROR", "message": str(e)})
-            except TimeoutError as e:
-                return reply(502, None, {"code": "GPU_ERROR", "message": str(e)})
             reply(200, HEX[value], None)
     return H
 
@@ -312,7 +353,7 @@ def main(argv=None) -> None:
                    help="serial port of the FPGA (e.g. COM5); omit to use the emulator")
     p.add_argument("--baud", type=int, default=115200)
     p.add_argument("--sync", default="SYNC", choices=["SYNC", "ASYNC"])
-    p.add_argument("--poll-s", type=float, default=1.0)
+    p.add_argument("--poll-s", type=float, default=1.0, help="seconds between Sheet publishes")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=int(os.environ.get("GPU_PORT", "8007")))
     args = p.parse_args(argv)

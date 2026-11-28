@@ -66,7 +66,7 @@ async function refresh() {
     if (s.sheet_url) { $("sheetlink").hidden = false; $("sheetlink").href = s.sheet_url; }
     if (document.activeElement !== $("mode")) $("mode").value = s.sync_mode;
     const st = s.stats;
-    $("stats").innerHTML = `frames <b>${st.frames}</b> · commands run <b>${st.executed}</b> · queued <b>${st.queued}</b> · Sheet reads <b>${st.sheet_reads}</b> / writes <b>${st.sheet_writes}</b>` +
+    $("stats").innerHTML = `frames <b>${st.frames}</b> · commands run <b>${st.executed}</b> · not yet in Sheet <b>${st.unpublished}</b> · Sheet reads <b>${st.sheet_reads}</b> / writes <b>${st.sheet_writes}</b>` +
       (st.single_buffer_draws ? ` · <span style="color:var(--warn)">single-buffer draws <b>${st.single_buffer_draws}</b></span>` : "") +
       (st.errors ? ` · <span style="color:var(--err)">errors <b>${st.errors}</b></span>` : "");
     $("cmds").innerHTML = s.recent.map(e => `<tr class="${e.status === "queued" ? "queued" : e.status.startsWith("error") ? "err" : ""}">

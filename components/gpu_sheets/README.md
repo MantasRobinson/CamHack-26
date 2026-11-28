@@ -5,16 +5,16 @@
 - **Port:** 8007 (`GPU_PORT`)
 - **Status:** working with the GPU emulator and an in-memory sheet; Google Sheets backend tested against a fake Sheets API; FPGA side waiting for the board.
 
-The CPU's output becomes GPU commands written as rows in a Google Sheet (the command
-buffer). The GPU reads them, renders, and paints the framebuffer into a second tab, one cell
-per pixel. Contract and the FPGA UART protocol: [docs/interfaces/gpu_sheets.md](../../docs/interfaces/gpu_sheets.md).
+The CPU's output becomes GPU commands, run on the GPU at once. About once a second the service
+publishes to a Google Sheet in one write: the commands as log rows, the framebuffer (one cell per
+pixel) and the tile map, so games run at CPU speed and the Sheet trails by about a second. Contract and the FPGA UART protocol: [docs/interfaces/gpu_sheets.md](../../docs/interfaces/gpu_sheets.md).
 
 **Tile map (memory-mapped VRAM):** CPU addresses 0x80..0xFF are 16 × 8 tiles of 4 × 3 px.
 `TILE addr v` / `TFILL addr w h v` store tile bytes and paint them; a third tab, `tiles`, holds
-the tile bytes as hex text, and `POST /vram/read` reads one back from that tab (SYNC waits for
-queued writes first; ASYNC can return a stale byte). To change a tile live, add a `commands` row
+the tile bytes as hex text, and `POST /vram/read` reads one back (SYNC from the GPU's tile memory;
+ASYNC from that tab, so it can return a stale byte). To change a tile live, add a `commands` row
 (`TILE`, `0x95,4`, `queued`) or type `TILE 0x95 4` in the viewer; a hand edit to `tiles` itself
-only lasts until the next tile command rewrites the tab.
+only reaches ASYNC reads, until the next publish rewrites the tab.
 
 ## Run
 

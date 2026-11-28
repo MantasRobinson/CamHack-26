@@ -103,7 +103,8 @@ Without `secrets/credentials.json`, every command falls back to an in-memory fak
 # subsystems: the Maps ALU on 8002 (live, --replay or --fake); mocks for the rest
 .venv/Scripts/python -m control_calendar serve --mock memory,disk,input,output --clock manual
 .venv/Scripts/python tools/load_program.py fib_short    # or POST /control {"action": "load"}
-# then press Step on the dashboard, or: POST /control {"action": "step"}
+# then press Step (one instruction) or Run (free-runs: the next instruction starts as soon as
+# one retires, until Pause, HLT or an error) on the dashboard, or POST /control {"action": ...}
 
 # Wikipedia clock instead of the Step button (it pauses itself on HLT; `run` resumes it
 # through [urls] clock in config.toml, so load + run works without the clock UI):
@@ -136,7 +137,7 @@ Constants: `NAME = value` lines, usable wherever a byte is.
 
 `snake.asm` is 44 instructions. The board is the GPU's tile map in Google Sheets, memory-mapped at
 0x80..0xFF (16 × 8 tiles, one tile right = +0x01, one down = +0x10). Moving the head is one `ADD`
-on the Maps ALU, looking ahead is one `LDP` from the Sheet, drawing is one `STP`. Each body tile
+on the Maps ALU, looking ahead is one `LDP` from the GPU's tile memory (mirrored to the Sheet), drawing is one `STP`. Each body tile
 stores the heading the snake left it by, and the tail reads its own tile to follow, so the body
 needs no RAM. R0 is never written, so it stays 0x00 (the empty tile). Food comes from the Lichess
 disk (sector k = the k-th food after the first, `0x00` ends the list: you've won) and each food
@@ -157,7 +158,7 @@ eaten sends the score to Strava. One step is 16 instructions, 3 of them on the M
 .venv/Scripts/python tools/snake_seed.py               # board on the GPU, food list to the disk
 .venv/Scripts/python tools/load_program.py snake
 # heading: the controller on 8005, or with --mock input: POST /mock/input {"data": "0x01"}
-# then Run (Wikipedia clock) or Step
+# then Run (free-runs with --clock manual; one instruction per edit with --clock wikipedia) or Step
 ```
 
 Offline: `serve --mock memory,input,output --fake-calendar` with `gpu_sheets/run.py`,

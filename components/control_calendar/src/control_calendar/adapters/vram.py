@@ -4,7 +4,7 @@ write(addr, value, sync_mode, cycle_id) -> detail str.
 A write is the GPU's TILE command. When the GPU is double buffered (its SYNC mode) the tile only
 shows after FLIP, so a FLIP follows; when it is single buffered the tile is visible at once and a
 FLIP would present a stale back buffer, so none is sent. The GPU's mode is asked, not assumed.
-A read is POST /vram/read, which reads the tile byte back from the Sheet's "tiles" tab.
+A read is POST /vram/read: SYNC from the GPU's tile memory, ASYNC from the Sheet's "tiles" tab.
 """
 
 from __future__ import annotations

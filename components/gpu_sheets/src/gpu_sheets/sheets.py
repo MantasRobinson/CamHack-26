@@ -1,20 +1,19 @@
 """Where the GPU's memory lives: a Google Sheet (or an in-memory stand-in).
 
 Tabs:
-  commands  the command ring buffer: seq | op | args | status | issued_ms | done_ms | note
-            The CPU side appends rows ("queued"); the GPU side executes them and marks
-            them "done". This is the clock-domain crossing between the app CPU and the FPGA.
+  commands  the command log: seq | op | args | status | issued_ms | done_ms | note
+            The CPU's commands run on the GPU at once and are logged here ("done") at the
+            next publish. A row typed in by hand with status "queued" is run, then marked.
   vram      the framebuffer: WIDTH x HEIGHT cells, each cell's background colour is a pixel.
   tiles     the tile map: 16 x 8 cells, each holding one tile byte as hex text ("0x04"),
-            written after every tile command. The CPU's VRAM reads come from here.
+            published from the GPU's tile memory. The CPU's ASYNC VRAM reads come from here.
 
 Google allows about 60 reads and 60 writes a minute per user, so every request goes
-through one throttle, and each poll's status marks and VRAM repaint are one write.
+through one throttle, and each publish (log rows, status marks, picture, tiles) is one write.
 """
 
 from __future__ import annotations
 
-import re
 import threading
 import time
 
@@ -23,7 +22,6 @@ from .gpu import HEIGHT, NTILES, PALETTE, TILE_BASE, TILE_COLS, TILE_ROWS, WIDTH
 API = "https://sheets.googleapis.com/v4/spreadsheets"
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 HEADER = ["seq", "op", "args", "status", "issued_ms", "done_ms", "note"]
-_ROW = re.compile(r"!A(\d+)")
 HEX = [f"0x{b:02X}" for b in range(256)]
 # tile address -> index in tile memory, and -> its cell in the "tiles" tab (fixed tables)
 TILE_INDEX = {TILE_BASE + i: i for i in range(NTILES)}
@@ -55,21 +53,16 @@ class MemorySheet:
     def setup(self) -> None:
         pass
 
-    def append_command(self, row: list) -> int:
-        with self._lock:
-            self.writes += 1
-            self.rows.append([str(v) for v in row])
-            return len(self.rows)  # 1-based sheet row number
-
     def queued_commands(self) -> list[tuple[int, list]]:
         with self._lock:
             self.reads += 1
             return [(i + 1, r[:]) for i, r in enumerate(self.rows) if i and r[3] == "queued"]
 
     def commit(self, done: list[tuple[int, str, int]], framebuffer: list[list[int]] | None,
-               tiles: list[int] | None = None) -> None:
+               tiles: list[int] | None = None, log: list[list] | None = None) -> None:
         with self._lock:
             self.writes += 1
+            self.rows += [[str(v) for v in row] for row in log or []]
             for row_no, status, done_ms in done:
                 self.rows[row_no - 1][3] = status
                 self.rows[row_no - 1][5] = str(done_ms)
@@ -182,15 +175,6 @@ class GoogleSheet:
                                            "properties": {"pixelSize": 16}, "fields": "pixelSize"}},
         ]})
 
-    def append_command(self, row: list) -> int:
-        body = {"values": [[str(v) for v in row]]}
-        reply = self._req("POST", "/values/commands!A:G:append?valueInputOption=RAW"
-                                  "&insertDataOption=INSERT_ROWS", write=True, json=body)
-        m = _ROW.search(reply.get("updates", {}).get("updatedRange", ""))
-        if not m:
-            raise SheetError(f"append returned no row: {reply}")
-        return int(m.group(1))
-
     def queued_commands(self) -> list[tuple[int, list]]:
         reply = self._req("GET", "/values/commands!A2:G", write=False)
         out = []
@@ -201,7 +185,7 @@ class GoogleSheet:
         return out
 
     def commit(self, done: list[tuple[int, str, int]], framebuffer: list[list[int]] | None,
-               tiles: list[int] | None = None) -> None:
+               tiles: list[int] | None = None, log: list[list] | None = None) -> None:
         def cell(row_no: int, col: int, text: str) -> dict:
             return {"updateCells": {
                 "range": {"sheetId": self.command_sheet_id, "startRowIndex": row_no - 1,
@@ -226,6 +210,11 @@ class GoogleSheet:
                                      for t in tiles[r * TILE_COLS:(r + 1) * TILE_COLS]]}
                          for r in range(TILE_ROWS)],
                 "fields": "userEnteredValue"}})
+        if log:   # the CPU's commands since the last publish, as new rows at the end
+            requests.append({"appendCells": {
+                "sheetId": self.command_sheet_id, "fields": "userEnteredValue",
+                "rows": [{"values": [{"userEnteredValue": {"stringValue": str(v)}} for v in row]}
+                         for row in log]}})
         if requests:
             self._req("POST", ":batchUpdate", write=True, json={"requests": requests})
 

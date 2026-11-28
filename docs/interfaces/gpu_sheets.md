@@ -1,28 +1,30 @@
 # `gpu_sheets` (`GPU_SHEETS`) interface contract
 
 - **Bus name:** `GPU_SHEETS`
-- **Role:** GPU. Google Sheets holds the GPU's memory (command buffer and VRAM), and the FPGA does the rendering.
+- **Role:** GPU. The FPGA renders, and Google Sheets shows the GPU's memory (command log, framebuffer, tile map) as a live mirror.
 - **Port:** `8007` (`GPU_PORT`)
 - **Implementation:** [components/gpu_sheets](../../components/gpu_sheets/)
 
 ```
-CPU (control unit) ──POST /gpu──► Sheet "commands" tab ──poll──► GPU (FPGA over UART, or emulator)
-                                  (command ring buffer)                │ renders
-                                  Sheet "vram" tab ◄───────────────────┤ framebuffer, one cell per pixel
-CPU ◄──POST /vram/read── Sheet "tiles" tab ◄───────────────────────────┘ tile map, one cell per tile
+CPU (control unit) ──POST /gpu──► GPU (FPGA over UART, or emulator): runs it at once
+CPU ◄──POST /vram/read (SYNC)──── GPU tile memory
+                                      │ publish, about once a second, one batched write
+                                      ▼
+                  Sheet "commands" tab (log) · "vram" tab (framebuffer) · "tiles" tab (tile map)
+CPU ◄──POST /vram/read (ASYNC)─── Sheet "tiles" tab (stale by up to a publish)
 ```
 
-The Sheet is the clock-domain crossing between the app CPU (about 0.1 instructions a second) and the FPGA (100 MHz).
+The Sheet trails the GPU by about a second. That keeps the CPU's path free of Google's rate limit (about one request a second), so a game runs at CPU speed.
 
 ## Sheet layout
 
 | Tab | Contents |
 |---|---|
-| `commands` | `seq \| op \| args \| status \| issued_ms \| done_ms \| note`. The CPU side appends rows with status `queued`, and the GPU side sets `done` or `error: …` and `done_ms`. |
+| `commands` | `seq \| op \| args \| status \| issued_ms \| done_ms \| note`. A log: every command the CPU sent is appended with its status (`done` or `error: …`) at the next publish. A row typed in by hand with status `queued` is run within about 5 s and marked. |
 | `vram` | 64 × 24 cells, 16 px square, with no gridlines. Each cell's background colour is a pixel, from the 16-colour CGA palette. |
-| `tiles` | 16 × 8 cells: the tile map, one tile byte per cell as hex text (`0x04`). Written once at start-up and again after every poll that ran a tile command, always from the GPU's tile memory. The CPU's VRAM reads come from this tab. |
+| `tiles` | 16 × 8 cells: the tile map, one tile byte per cell as hex text (`0x04`). Written at start-up and at every publish after a tile command, always from the GPU's tile memory. The CPU's `ASYNC` VRAM reads come from this tab. |
 
-Google allows about 60 reads and 60 writes a minute per user, so the service makes at most about one request a second. Each poll writes all its status updates plus the VRAM repaint (only if the picture changed) and the tile map (only if a tile command ran) in a single `batchUpdate`. Each `POST /vram/read` is one more read.
+Google allows about 60 reads and 60 writes a minute per user, so the service makes at most about one request a second. Each publish (every `--poll-s`, default 1 s, only if something changed) writes the new log rows, the VRAM repaint and the tile map in a single `batchUpdate`. Every 5 s one read picks up hand-typed rows. Each `ASYNC` `POST /vram/read` is one more read.
 
 ## Tile map (memory-mapped VRAM for the CPU)
 
@@ -43,7 +45,7 @@ Google allows about 60 reads and 60 writes a minute per user, so the service mak
   | `0x03` | food | 12 light red |
   | `0x04` | wall | 7 light grey |
   | anything else | – | 5 magenta |
-- **Hand edits:** typing into a `tiles` cell changes what the CPU's next read returns, but not the GPU's tile memory or the picture, and the next tile command rewrites the tab. To change a tile live (say, drop a wall in the snake's path), add a row to the `commands` tab instead: op `TILE`, args `0x95,4`, status `queued` (seq may be blank), or type `TILE 0x95 4` in the viewer.
+- **Hand edits:** typing into a `tiles` cell changes what the CPU's next `ASYNC` read returns, but not the GPU's tile memory, the picture or `SYNC` reads, and the next publish after a tile command rewrites the tab. To change a tile live (say, drop a wall in the snake's path), add a row to the `commands` tab instead: op `TILE`, args `0x95,4`, status `queued` (seq may be blank), or type `TILE 0x95 4` in the viewer.
 
 ## Commands
 
@@ -67,8 +69,8 @@ Google allows about 60 reads and 60 writes a minute per user, so the service mak
 | `DUMP` | 0x0F | – | read back the framebuffer (UART only) |
 
 Out-of-sync behaviour:
-- **`SYNC`:** double buffered. Drawing goes to the back buffer and nothing shows until `FLIP`. A `POST /gpu` waits until the GPU has run the command.
-- **`ASYNC`:** single buffered. Every draw is visible as soon as it lands, so half-drawn frames (tearing) appear in the Sheet. The POST returns as soon as the row is queued.
+- **`SYNC`:** double buffered. Drawing goes to the back buffer and nothing shows until `FLIP`. A `POST /gpu` returns once the GPU has run the command.
+- **`ASYNC`:** single buffered. Every draw is visible as soon as it lands, so half-drawn frames (tearing) can appear. The POST also returns once the GPU has run the command.
 
 ## HTTP
 
@@ -78,11 +80,10 @@ Out-of-sync behaviour:
 ```
 - **`op`:** one of the command names above.
 - **Arguments:** `args` is a list of bytes (hex strings or ints). If `args` is missing, `data` is the single argument.
-- **200 reply:** the canonical frame with `src: "GPU_SHEETS"`, `error: null`, `replay` (true unless an FPGA is attached), and `gpu: {seq, row, status, frames, sheet_url}`.
+- **200 reply:** the canonical frame with `src: "GPU_SHEETS"`, `error: null`, `replay` (true unless an FPGA is attached), and `gpu: {seq, row, status, frames, sheet_url}` (`row` is null: the log row is written at the next publish).
 - **Errors:**
   - `400 INVALID_COMMAND`: an unknown op or a value that isn't a byte.
   - `400 BAD_ADDRESS`: a `TILE`/`TFILL` address outside 0x80..0xFF.
-  - `502 SHEETS_ERROR`: the Sheets API failed.
   - `502 GPU_ERROR`: the GPU rejected the command.
 
 The CPU writes a tile with `{"op": "TILE", "args": ["0x95", "0x04"]}`.
@@ -92,13 +93,12 @@ The CPU writes a tile with `{"op": "TILE", "args": ["0x95", "0x04"]}`.
 {"cycle_id": 7, "src": "GCAL_CU", "dst": "GPU_SHEETS", "addr": "0x95", "sync_mode": "SYNC"}
 ```
 - **200 reply:** the canonical frame with `op: "READ"`, `data` = the tile byte, `error: null`, and `replay` (true for the in-memory sheet).
-- **`SYNC`:** read-after-write barrier. The service waits until every queued command has run and been written back to the Sheet, then reads the cell.
-- **`ASYNC`:** reads the cell at once. A write still in the command buffer isn't there yet, so the read can return the old byte (a real stale read).
+- **`SYNC`:** reads the GPU's tile memory, so it always sees every earlier write. No Sheets request.
+- **`ASYNC`:** reads the Sheet's `tiles` cell. A write that hasn't been published yet isn't there, so the read can return the old byte (a real stale read), and a hand edit shows up.
 - **Errors:**
   - `400 BAD_ADDRESS`: `addr` outside 0x80..0xFF.
   - `502 BAD_TILE`: the cell doesn't hold a byte (someone typed something else into it).
-  - `502 SHEETS_ERROR`: the Sheets API failed.
-  - `502 GPU_ERROR`: queued commands didn't reach the Sheet within 120 s.
+  - `502 SHEETS_ERROR`: the Sheets API failed (`ASYNC` only).
 
 ### Other endpoints
 - `POST /mode`: `{"sync_mode": "ASYNC"}`

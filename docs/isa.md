@@ -85,7 +85,7 @@ column). The control unit executes the lines in order; it holds per-instruction 
   (used by DSK; any other mode is `BAD_MODE`).
 - `MEM_READ`/`MEM_WRITE` on 0x20..0x23 and 0x80..0xFF are routed to the devices by the memory-map
   table. A VRAM write is the GPU's `TILE` command (plus `FLIP` when the GPU is double buffered); a
-  VRAM read comes back from the Sheet's `tiles` tab. `LDP`/`STP` reach it like any other address.
+  VRAM read comes back from the GPU's tile memory (SYNC) or the Sheet's `tiles` tab (ASYNC). `LDP`/`STP` reach it like any other address.
 - JZ and JN have no flag test in code: the Z1 (or N1) column's cell says `PC_LOAD ADDR`, the other
   columns say `PC_INC`. The flags only choose which calendar day is read.
 ## PC incrementer (Google Calendar)
