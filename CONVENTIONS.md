@@ -13,7 +13,8 @@
 - Component folders and Python packages: `<role>_<app>` in snake_case (`alu_maps`, `clock_wikipedia`, ...).
 - Python: modules and functions `snake_case`, classes `PascalCase`, constants `UPPER_SNAKE`.
 - Units are always in the name as a suffix: `latency_ms`, `distance_m`, `timeout_s`.
-- Data words are 8-bit unsigned integers 0..255 in JSON, never bit strings. `bit_index` 0 is the LSB.
+- Bus values (`addr`, `data`, `data_b`) are 8-bit hex strings `"0x00"`..`"0xFF"` inside the canonical
+  bus frame ([architecture.md](docs/architecture.md) section 3). Bit 0 is the LSB.
   Bit strings appear only in UIs, MSB on the left.
 - Env vars: `<COMPONENT>_<NAME>` in UPPER_SNAKE (`ALU_PORT`, `SPOTIFY_CLIENT_ID`).
 - Docs files: `lower-kebab-case.md`.
@@ -31,22 +32,44 @@
 - Always stage explicit paths. Never `git add -A` or `git add .` (two agents may share one working tree).
 - Never force push a shared branch. Never switch branches inside a working tree another agent is using.
 
+## Subsystems
+
+| Bus name | Folder |
+|----------|--------|
+| `WIKI_CLK` | `clock_wikipedia` |
+| `N8N_CU` | `control_n8n` |
+| `SPOTIFY_ROM`, `SPOTIFY_RAM` | `memory_spotify` |
+| `MAPS_ALU` | `alu_maps` |
+| `LICHESS_HDD` | `disk_lichess` |
+| `BARCODE_IN` | `input_barcode` (`input_youtube` TBD) |
+| `STRAVA_GPU` | `output_strava` |
+
+## No arithmetic in glue code
+
+- Glue code transcodes with fixed lookup tables. Never use `+`, `-`, `%`, `>>` or `&` on data values
+  at run time.
+- Tables may be generated once by scripts and committed.
+
 ## Service contract
 
 Applies to every component that runs a service.
 
 - HTTP on localhost. Ports:
 
-  | control (n8n) | clock | alu  | memory | disk | input | output |
-  |---------------|-------|------|--------|------|-------|--------|
-  | 5678          | 8001  | 8002 | 8003   | 8004 | 8005  | 8006   |
+  | control (n8n) | clock | alu  | memory | disk | input | output | telemetry relay |
+  |---------------|-------|------|--------|------|-------|--------|-----------------|
+  | 5678          | 8001  | 8002 | 8003   | 8004 | 8005  | 8006   | 8080            |
+
+- The telemetry relay serves `ws://localhost:8080/telemetry` (owner: Gareth, with n8n).
 
 - `GET /health` is required.
-- Every JSON response uses one envelope:
-
-  ```
-  {"ok": bool, "data": object | null, "error": {"code": str, "message": str} | null, "replay": bool}
-  ```
+- Bus endpoints use the canonical bus frame ([architecture.md](docs/architecture.md) section 3) plus:
+  - `data_b`: second operand, hex string (ALU only).
+  - `error`: `{"code": str, "message": str}` or `null`.
+  - `replay`: bool.
+- Non-bus endpoints such as `/health` may return plain JSON.
+- Every component honours `sync_mode`. `SYNC` = wait-states and verification. `ASYNC` = skip them, so
+  real stale reads and races happen and are reported, never hidden.
 
 - Busy returns 409 with code `BUSY`. Errors never silently produce values.
 - Each component documents its contract in `docs/interfaces/<name>.md` before implementing it.
