@@ -15,7 +15,13 @@ COMPONENT_DIR = Path(__file__).resolve().parents[1]
 if str(COMPONENT_DIR) not in sys.path:
     sys.path.insert(0, str(COMPONENT_DIR))
 
-from lut_tool import parse_nibble, parse_track_uri, set_lut_entry  # noqa: E402
+from lut_tool import (  # noqa: E402
+    extract_lut_from_playlist_items,
+    parse_nibble,
+    parse_playlist_id,
+    parse_track_uri,
+    set_lut_entry,
+)
 from oos8_asm import SPOTIFY_LUT, assemble, assemble_bytes  # noqa: E402
 from spotify_mem import ServiceConfig, create_app  # noqa: E402
 
@@ -452,4 +458,101 @@ def test_out_of_range_bounds_and_optional_bank1():
         oob = ext_client.get("/mem/96")
         assert oob.status_code == 400
         assert oob.json()["detail"]["active_limit"] == 96
+
+
+def test_lut_tool_from_playlist_parsing_and_extraction():
+    pid = "37i9dQZF1DXcBWIGoYBM5M"
+    assert parse_playlist_id(pid) == pid
+    assert parse_playlist_id(f"spotify:playlist:{pid}") == pid
+    assert parse_playlist_id(f"https://open.spotify.com/playlist/{pid}?si=abc123") == pid
+    assert parse_playlist_id(f"https://open.spotify.com/intl-en/playlist/{pid}") == pid
+    with pytest.raises(ValueError):
+        parse_playlist_id("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT")
+
+    items = [
+        {"item": {"uri": "spotify:local:artist:album:track:123"}},
+        {"item": {"uri": "spotify:episode:1111111111111111111111"}},
+    ]
+    for i in range(18):
+        tid = f"{i:02d}" + "A" * 20
+        items.append({"item": {"uri": f"spotify:track:{tid}"}})
+        if i == 0:
+            # Duplicate first track should be skipped cleanly
+            items.append({"item": {"uri": f"spotify:track:{tid}"}})
+
+    extracted = extract_lut_from_playlist_items({"items": items})
+    assert len(extracted) == 16
+    assert len(set(extracted)) == 16
+    assert extracted[0] == f"spotify:track:{'00' + 'A' * 20}"
+    assert extracted[15] == f"spotify:track:{'15' + 'A' * 20}"
+
+    with pytest.raises(ValueError, match="at least 16 distinct"):
+        extract_lut_from_playlist_items({"items": items[:10]})
+
+
+def test_quota_tracker_and_cached_dump():
+    with _make_client() as mock_client:
+        health = mock_client.get("/health").json()
+        assert "quota" in health
+        assert health["quota"]["estimated"] is True
+        assert health["quota"]["budget_24h"] == 1000
+        assert health["quota"]["calls_24h"] == 0
+
+    spotify_calls: list[tuple[str, str]] = []
+    zero_uri = SPOTIFY_LUT[0]
+    current_tracks = [zero_uri] * 96
+    snap_counter = 1
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        nonlocal current_tracks, snap_counter
+        if request.url.host == "accounts.spotify.com":
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 3600})
+        if request.url.host == "api.spotify.com":
+            spotify_calls.append((request.method, request.url.path))
+            if request.url.path == "/v1/playlists/mock_ram_id/items" and request.method == "GET":
+                return httpx.Response(
+                    200,
+                    json={
+                        "snapshot_id": f"snap-{snap_counter}",
+                        "items": [{"item": {"uri": u}} for u in current_tracks],
+                    },
+                )
+            if request.url.path == "/v1/playlists/mock_ram_id/items" and request.method == "PUT":
+                payload = json.loads(request.content.decode("utf-8"))
+                current_tracks = list(payload["uris"])
+                snap_counter += 1
+                return httpx.Response(200, json={"snapshot_id": f"snap-{snap_counter}"})
+            if request.url.path == "/v1/playlists/mock_ram_id" and request.method == "GET":
+                return httpx.Response(200, json={"snapshot_id": f"snap-{snap_counter}"})
+            if request.url.path == "/v1/me/player/play":
+                return httpx.Response(
+                    429,
+                    headers={"Retry-After": "120"},
+                    content=json.dumps({"error": {"status": 429, "message": "QUOTA_EXCEEDED"}}).encode(),
+                )
+        return httpx.Response(404)
+
+    async_client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    with _make_client(mock_mode=False, http_client=async_client) as live_client:
+        put_res = live_client.put("/mem/0", json={"value": 0x5A})
+        assert put_res.status_code == 200
+        calls_after_write = len(spotify_calls)
+        assert calls_after_write >= 2
+
+        # Cached dump must make 0 Spotify API calls and still decode 0x5A
+        cached_dump = live_client.get("/mem/dump?cached=true").json()
+        assert cached_dump["cached"] is True
+        assert cached_dump["bytes"][0] == 0x5A
+        assert len(spotify_calls) == calls_after_write
+
+        q1 = live_client.get("/health").json()["quota"]
+        assert q1["calls_24h"] == calls_after_write
+        assert q1["remaining_est"] == 1000 - calls_after_write
+
+        # Trigger 429 QUOTA_EXCEEDED and confirm retry_after_s is recorded
+        live_client.post("/listen/0")
+        q2 = live_client.get("/health").json()["quota"]
+        assert q2["retry_after_s"] > 0
+
+
 
