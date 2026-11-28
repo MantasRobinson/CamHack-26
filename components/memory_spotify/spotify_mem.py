@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """
-spotify_mem.py — Runtime Spotify RAM & ROM Memory Service (OOS-8 v0.1.1)
+spotify_mem.py — Pure Spotify RAM Subsystem Service (OOS-8)
 
-Transcodes bytes <-> Spotify track URIs via the shared 16-nibble lookup table
-in lut.json, enforces Spotify 2026 /items API compliance (atomic full-bank
-GET -> splice -> PUT, never DELETE by URI, never /tracks), and provides
+Provides flat, byte-addressable RAM backed by a Spotify playlist for the
+external OOS-8 CPU and control unit. Transcodes bytes <-> Spotify track URIs via
+the shared 16-nibble lookup table in lut.json, enforces Spotify 2026 /items API
+compliance (targeted offset={2*addr}&limit=2 reads, atomic full-bank
+GET -> splice -> PUT writes, never DELETE by URI, never /tracks), and provides
 SYNC/ASYNC coherence barriers, automatic OAuth refresh, rate limiting, and
 429 QUOTA_EXCEEDED failover to in-memory mock mode.
 """
@@ -744,6 +746,33 @@ class SpotifyMemoryService:
         )
         return str(resp.json().get("snapshot_id", ""))
 
+    async def _get_byte_tracks(
+        self, bank_key: str, slot_hi: int, slot_lo: int
+    ) -> tuple[str, str, str]:
+        """Targeted random-access READ(addr): fetch only 2 tracks at offset=2*addr, limit=2."""
+        if self.using_mock:
+            tracks, snap = self._mock_banks[bank_key].get_tracks(self.sync_mode)
+            return tracks[slot_hi], tracks[slot_lo], snap
+
+        pid = self._playlist_id_for_key(bank_key)
+        try:
+            resp = await self._spotify_request(
+                "GET",
+                f"/playlists/{pid}/items",
+                params={"limit": 2, "offset": slot_hi},
+            )
+            data = resp.json()
+            uris = self._extract_item_uris(data)
+            hi_uri = uris[0] if len(uris) > 0 else SPOTIFY_LUT[0]
+            lo_uri = uris[1] if len(uris) > 1 else SPOTIFY_LUT[0]
+            snap = data.get("snapshot_id")
+            if not snap:
+                snap = await self._get_bank_snapshot_id(bank_key)
+            return hi_uri, lo_uri, str(snap or "")
+        except _QuotaExceededFailover:
+            tracks, snap = self._mock_banks[bank_key].get_tracks(self.sync_mode)
+            return tracks[slot_hi], tracks[slot_lo], snap
+
     async def _get_bank_tracks(
         self, bank_key: str, *, need_snapshot: bool = True
     ) -> tuple[list[str], str]:
@@ -1018,9 +1047,9 @@ class SpotifyMemoryService:
         else:
             bank_key = "ram"
             slot_hi, slot_lo = ADDR_TO_SLOTS[addr]
-        tracks, snap = await self._get_bank_tracks(bank_key)
+        hi_uri, lo_uri, snap = await self._get_byte_tracks(bank_key, slot_hi, slot_lo)
 
-        value = self._decode_byte(tracks[slot_hi], tracks[slot_lo])
+        value = self._decode_byte(hi_uri, lo_uri)
         expected_snap = self._last_written_snap.get(bank_key)
         stale_read = expected_snap is not None and snap != expected_snap
         if stale_read:
@@ -1041,7 +1070,7 @@ class SpotifyMemoryService:
             "addr": addr,
             "value": value,
             "hex": BYTE_TO_HEX[value],
-            "tracks": [tracks[slot_hi], tracks[slot_lo]],
+            "tracks": [hi_uri, lo_uri],
             "snapshot_id": snap,
             "seq": self.seq,
             "stale_read": stale_read,
@@ -1321,7 +1350,7 @@ def create_app(
             await service.close()
 
     app = FastAPI(
-        title="OOS-8 Spotify Memory Service",
+        title="OOS-8 Pure Spotify RAM Service",
         version="0.1.1",
         lifespan=lifespan,
     )

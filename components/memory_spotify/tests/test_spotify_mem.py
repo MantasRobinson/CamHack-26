@@ -576,5 +576,35 @@ def test_quota_tracker_resets_when_app_fingerprint_changes(tmp_path: Path):
     assert q_app2.snapshot()["retry_after_s"] == 0
 
 
+def test_live_read_byte_uses_targeted_offset_and_limit_2():
+    seen_queries: list[tuple[str, dict[str, str]]] = []
 
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "accounts.spotify.com":
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 3600})
+        if request.url.host == "api.spotify.com" and request.url.path == "/v1/playlists/mock_ram_id/items":
+            seen_queries.append((request.url.path, dict(request.url.params)))
+            return httpx.Response(
+                200,
+                json={
+                    "snapshot_id": "snap-42",
+                    "items": [
+                        {"item": {"uri": SPOTIFY_LUT[0xA]}},
+                        {"item": {"uri": SPOTIFY_LUT[0x5]}},
+                    ],
+                },
+            )
+        return httpx.Response(404)
+
+    async_client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    with _make_client(mock_mode=False, http_client=async_client) as live_client:
+        res = live_client.get("/mem/14")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["addr"] == 14
+        assert body["value"] == 0xA5
+        assert body["hex"] == "0xA5"
+        assert body["snapshot_id"] == "snap-42"
+        assert body["tracks"] == [SPOTIFY_LUT[0xA], SPOTIFY_LUT[0x5]]
+        assert seen_queries == [("/v1/playlists/mock_ram_id/items", {"limit": "2", "offset": "28"})]
 
