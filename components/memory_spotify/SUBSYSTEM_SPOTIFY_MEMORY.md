@@ -84,7 +84,8 @@ Place credentials in `components/memory_spotify/.env` (or repo root `.env`). Nev
 | `BANK_SIZE` | `48` | Active memory bank size in bytes (`2..50`, 96 tracks default) |
 | `MOCK_MODE` | `false` | `true` uses in-memory 96-slot track array with simulated CDN lag |
 | `SYNC_MODE` | `SYNC` | Initial coherence mode (`SYNC` or `ASYNC`) |
-| `MIN_REQUEST_INTERVAL_MS` | `1200` | Minimum spacing between live Spotify API calls |
+| `MIN_REQUEST_INTERVAL_MS` | `350` | Minimum spacing between live Spotify API calls |
+| `SPOTIFY_DAILY_QUOTA_BUDGET` | `1000` | Estimated 24h rolling Spotify API call budget for `/player` meter |
 | `MOCK_CDN_LAG_MS` | `150` | Simulated CDN lag (ms) for `MOCK_MODE` in `ASYNC` |
 | `LISTEN_COOLDOWN_S` | `3.0` | Cooldown seconds protecting `/listen/{addr}` |
 | `TELEMETRY_URL` | `http://localhost:8080/emit` | Best-effort Canonical Bus Frame webhook |
@@ -110,7 +111,7 @@ uvicorn spotify_mem:app --host 0.0.0.0 --port 5001
 ## 4. HTTP Endpoints & `curl` Examples
 
 ### `GET /health`
-Returns service mode, layout, mock/failover status, bank size, and monotonic `seq`.
+Returns service mode, layout, mock/failover status, bank size, monotonic `seq`, `stale_read_count`, and estimated 24h `quota` metrics (`calls_24h`, `budget_24h`, `remaining_est`, `pct_remaining`, `retry_after_s`).
 ```bash
 curl http://localhost:5001/health
 ```
@@ -173,7 +174,7 @@ curl -X PUT http://localhost:5001/mem/14 \
 ```
 
 ### `GET /mem/dump`
-Returns all 48 decoded bytes, hex strings, track URIs, `snapshot_id`, and `seq` in a single `GET`.
+Returns all 48 decoded bytes, hex strings, track URIs, `snapshot_id`, and `seq` in a single `GET`. Pass `?cached=true` to decode from the server's in-memory track cache with zero Spotify API calls.
 ```bash
 curl http://localhost:5001/mem/dump
 ```
@@ -185,7 +186,7 @@ curl -X POST "http://localhost:5001/listen/0?device_id=YOUR_SDK_DEVICE_ID"
 ```
 
 ### `GET /player`, `GET /lut/metadata`, & `GET /player/token`
-- `GET /player`: Serves the zero-build dark-mode Live RAM Visualizer & Audio Player (`static/ram_player.html`) with live 1.5s polling, write-flash highlights, Web Audio Chiptune Chimes (`0x0`–`0xF`), and embedded Spotify Web Playback SDK support.
+- `GET /player`: Serves the zero-build dark-mode Live RAM Visualizer & Audio Player (`static/ram_player.html`) featuring a dual album-cover RAM mosaic, 8-bit LED indicators, Last-Write Spotlight, write-flash animations, Web Audio Chiptune Chimes (`0x0`–`0xF`), embedded Spotify Web Playback SDK support, an estimated 24h Spotify API quota meter, and zero-API idle polling (`GET /health` every 1.0s, fetching `/mem/dump?cached=true` only when `seq` advances).
 - `GET /lut/metadata`: Returns track titles, artists, and album art for all 16 `lut.json` tracks (cached once via individual `GET /v1/tracks/{id}` calls in live mode; mock titles in `MOCK_MODE`).
 - `GET /player/token`: Returns only the short-lived `access_token` needed by the browser Web Playback SDK (never exposes `SPOTIFY_CLIENT_SECRET` or `SPOTIFY_REFRESH_TOKEN`).
 
@@ -206,8 +207,18 @@ All sample programs fit comfortably within the 48-byte bank (`0x00`–`0x2F`):
 ```powershell
 .\.venv\Scripts\python.exe lut_tool.py --list
 .\.venv\Scripts\python.exe lut_tool.py --set 0xF "https://open.spotify.com/track/2takcwOaAZWiXQijPHIx7B"
+.\.venv\Scripts\python.exe lut_tool.py --from-playlist "https://open.spotify.com/playlist/YOUR_PLAYLIST_ID"
 ```
-`lut_tool.py` validates Spotify track URLs/URIs and rejects duplicate songs across nibbles so inverse byte decoding never breaks.
+`lut_tool.py` validates Spotify track/playlist URLs and URIs, rejects duplicate songs across nibbles so inverse byte decoding never breaks, and supports populating all 16 nibbles from the first 16 unique tracks of any Spotify playlist via `/v1/playlists/{id}/items`.
+
+### Live Visualizer Demo Driver (`demo_ram_writes.py`)
+Drive live RAM writes to watch `/player` flash and play audio in real time:
+```powershell
+.\.venv\Scripts\python.exe demo_ram_writes.py --mode fib --loop
+.\.venv\Scripts\python.exe demo_ram_writes.py --mode countdown
+.\.venv\Scripts\python.exe demo_ram_writes.py --mode sweep
+.\.venv\Scripts\python.exe demo_ram_writes.py --mode async-race
+```
 
 ### Live End-to-End Smoke Test (`test_live_spotify.py`)
 With the server running in live mode (`.\start_mem.ps1`):
