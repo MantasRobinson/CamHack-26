@@ -30,14 +30,14 @@ FOOD   = 0x03
         ST  R1, HEAD
         LDI R1, 0xA3
         ST  R1, TAIL
-loop:   IN  R1              ; R1 = heading
-        LD  R2, HEAD
+loop:   LD  R2, HEAD
+        IN  R1              ; R1 = heading (read as late as possible: a later turn still counts)
         STP R2, R1          ; the old head becomes body and remembers the heading
         ADD R2, R1          ; R2 = the tile ahead                  (Google Maps)
-        ST  R2, HEAD
         LDP R3, R2          ; R3 = what is on it                   (GPU tile memory)
         LDI R1, HEADT
-        STP R2, R1          ; draw the new head
+        STP R2, R1          ; draw the new head straight away
+        ST  R2, HEAD        ; then remember it (a RAM write, after the draw)
         CMP R3, R0          ; empty?                               (Google Maps)
         JZ  tail
         LDI R1, FOOD

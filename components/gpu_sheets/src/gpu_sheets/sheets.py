@@ -38,6 +38,19 @@ def _rgb(c: int) -> dict:
     return {"red": r / 255, "green": g / 255, "blue": b / 255}
 
 
+def _changed_spans(old: list[list[int]] | None, new: list[list[int]] | None):
+    """(row, first, end) per row whose cells differ: the whole row when there is nothing to
+    compare with."""
+    if new is None:
+        return []
+    out = []
+    for r, row in enumerate(new):
+        cols = range(len(row)) if old is None else [c for c, v in enumerate(row) if old[r][c] != v]
+        if cols:
+            out.append((r, min(cols), max(cols) + 1))
+    return out
+
+
 class MemorySheet:
     """Offline stand-in with the same methods as GoogleSheet."""
     label = "in-memory sheet (offline)"
@@ -104,6 +117,10 @@ class GoogleSheet:
         self.vram_sheet_id: int | None = None
         self.command_sheet_id: int | None = None
         self.tiles_sheet_id: int | None = None
+        # what the Sheet holds (last successful commit): later commits send only changed cells,
+        # so a game move is a few small ranges instead of the whole 64 x 24 picture
+        self._fb_sent: list[list[int]] | None = None
+        self._tiles_sent: list[list[int]] | None = None
 
     @property
     def url(self) -> str:
@@ -195,20 +212,22 @@ class GoogleSheet:
         requests = []
         for row_no, status, done_ms in done:
             requests += [cell(row_no, 3, status), cell(row_no, 5, str(done_ms))]   # D = status, F = done_ms
-        if framebuffer is not None:
+        fb_rows = [row[:] for row in framebuffer] if framebuffer is not None else None
+        tile_rows = ([list(tiles[r * TILE_COLS:(r + 1) * TILE_COLS]) for r in range(TILE_ROWS)]
+                     if tiles is not None else None)
+        for r, c0, c1 in _changed_spans(self._fb_sent, fb_rows):
             requests.append({"updateCells": {
-                "range": {"sheetId": self.vram_sheet_id, "startRowIndex": 0, "endRowIndex": HEIGHT,
-                          "startColumnIndex": 0, "endColumnIndex": WIDTH},
-                "rows": [{"values": [{"userEnteredFormat": {"backgroundColor": _rgb(c)}} for c in row]}
-                         for row in framebuffer],
+                "range": {"sheetId": self.vram_sheet_id, "startRowIndex": r, "endRowIndex": r + 1,
+                          "startColumnIndex": c0, "endColumnIndex": c1},
+                "rows": [{"values": [{"userEnteredFormat": {"backgroundColor": _rgb(c)}}
+                                     for c in fb_rows[r][c0:c1]]}],
                 "fields": "userEnteredFormat.backgroundColor"}})
-        if tiles is not None:
+        for r, c0, c1 in _changed_spans(self._tiles_sent, tile_rows):
             requests.append({"updateCells": {
-                "range": {"sheetId": self.tiles_sheet_id, "startRowIndex": 0, "endRowIndex": TILE_ROWS,
-                          "startColumnIndex": 0, "endColumnIndex": TILE_COLS},
+                "range": {"sheetId": self.tiles_sheet_id, "startRowIndex": r, "endRowIndex": r + 1,
+                          "startColumnIndex": c0, "endColumnIndex": c1},
                 "rows": [{"values": [{"userEnteredValue": {"stringValue": HEX[t]}}
-                                     for t in tiles[r * TILE_COLS:(r + 1) * TILE_COLS]]}
-                         for r in range(TILE_ROWS)],
+                                     for t in tile_rows[r][c0:c1]]}],
                 "fields": "userEnteredValue"}})
         if log:   # the CPU's commands since the last publish, as new rows at the end
             requests.append({"appendCells": {
@@ -217,6 +236,10 @@ class GoogleSheet:
                          for row in log]}})
         if requests:
             self._req("POST", ":batchUpdate", write=True, json={"requests": requests})
+        if fb_rows is not None:
+            self._fb_sent = fb_rows
+        if tile_rows is not None:
+            self._tiles_sent = tile_rows
 
     def read_tile(self, addr: int) -> str:
         """One tile byte, read from the Sheet itself (so a stale or hand-edited cell is what the CPU sees)."""

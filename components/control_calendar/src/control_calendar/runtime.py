@@ -26,6 +26,7 @@ class Options:
     trace_start: str = "2001-01-08"
     mock: set[str] = field(default_factory=set)
     mock_latency_s: float = 0.0
+    alu_fast: bool = False
     fake_calendar: bool = False
     urls: dict[str, str] = field(default_factory=dict)
     credentials: Path = COMPONENT_DIR / "secrets/credentials.json"
@@ -44,6 +45,7 @@ def load_options(path: Path = COMPONENT_DIR / "config.toml") -> Options:
         trace_start=cu.get("trace_start", "2001-01-08"),
         mock=set(cu.get("mock", [])),
         mock_latency_s=float(cu.get("mock_latency_s", 0.0)),
+        alu_fast=bool(cu.get("alu_fast", False)),
         urls=cfg.get("urls", {}),
     )
     for key in ("credentials", "token", "ids"):
@@ -65,7 +67,7 @@ def open_calendar(o: Options, log=print):
 
 def build_machine(o: Options, emit=None, log=print) -> Machine:
     backend, ids = open_calendar(o, log)
-    subs = adapters.build(o.urls, o.mock, o.mock_latency_s)
+    subs = adapters.build(o.urls, o.mock, o.mock_latency_s, o.alu_fast)
     for name in subs.mocks():
         log(f"[cu] {name}: MOCK")
     return Machine(

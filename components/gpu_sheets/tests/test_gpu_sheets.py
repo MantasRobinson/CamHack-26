@@ -2,6 +2,7 @@ import json
 import re
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote
@@ -12,7 +13,7 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from gpu_sheets.font import ROM  # noqa: E402
-from gpu_sheets.gpu import HEIGHT, TILE_COLOURS, WIDTH, GpuEmulator, GpuError  # noqa: E402
+from gpu_sheets.gpu import HEIGHT, PALETTE, TILE_COLOURS, WIDTH, GpuEmulator, GpuError  # noqa: E402
 from gpu_sheets.service import GpuService, make_handler  # noqa: E402
 from gpu_sheets.sheets import GoogleSheet, MemorySheet  # noqa: E402
 
@@ -369,3 +370,38 @@ def test_command_rows_typed_by_hand():
     assert svc.poll_once() == 2                                   # handled, worker not killed
     assert sheet.rows[1][3] == "done" and sheet.rows[2][3].startswith("error")
     assert svc.read_tile(0x95, sync_mode="SYNC") == 0x04
+
+
+def test_google_sheet_sends_only_the_cells_that_changed(fake_api):
+    api, base = fake_api
+    sheet = GoogleSheet("SHEET123", session=requests.Session(), api=base, min_interval_s=0)
+    sheet.setup()
+    sent = []
+    real_req = sheet._req
+    sheet._req = lambda method, path, write, **kw: (sent.append(kw.get("json")), real_req(method, path, write, **kw))[1]
+    svc = GpuService(sheet, GpuEmulator(), **quiet)               # worker not started
+    svc.submit("TFILL", [0x80, 16, 8, 4], sync_mode="SYNC")
+    svc.submit("FLIP", [], sync_mode="SYNC")
+    svc.publish()                                                 # first: everything
+    cells = lambda body: sum(len(r["updateCells"]["rows"][0]["values"])
+                             for r in body["requests"] if "updateCells" in r)
+    assert cells(sent[-1]) == WIDTH * HEIGHT + 128
+    svc.submit("TILE", [0xA5, 0x02], sync_mode="SYNC")
+    svc.submit("FLIP", [], sync_mode="SYNC")
+    svc.publish()                                                 # then: one tile
+    assert cells(sent[-1]) == 4 * 3 + 1                           # 3 rows of 4 pixels + 1 tile cell
+    assert api.colors[("vram", 3 * 2, 4 * 5)] == tuple(c / 255 for c in PALETTE[14])   # yellow head
+    assert api.cells[("tiles", 2, 5)] == "0x02"
+
+
+def test_a_new_frame_is_published_at_once_not_at_the_next_tick():
+    sheet = MemorySheet()
+    svc = GpuService(sheet, GpuEmulator(), poll_s=30.0, idle_poll_s=30.0, **quiet)
+    svc.start()
+    time.sleep(0.2)                                               # the worker's first pass is done
+    svc.submit("TILE", [0xA5, 0x02], sync_mode="SYNC")
+    svc.submit("FLIP", [], sync_mode="SYNC")
+    deadline = time.monotonic() + 2.0
+    while sheet.tiles[0x25] != "0x02" and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert sheet.tiles[0x25] == "0x02"                            # well before the 30 s tick

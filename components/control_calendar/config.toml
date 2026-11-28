@@ -8,6 +8,7 @@ trace_scale = 60.0        # calendar seconds per real second (1 s -> 1 min)
 trace_start = "2001-01-08"
 mock = []                 # any of "memory", "disk", "input", "output", "vram"
 mock_latency_s = 0.0      # per mock-memory access; > 0 makes ASYNC races easier to see
+alu_fast = false          # Maps ALU ops ASYNC (~0.6 s), redone in SYNC when flagged stale (--alu-fast)
 
 [urls]
 alu = "http://127.0.0.1:8002"

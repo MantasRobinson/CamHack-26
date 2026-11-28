@@ -97,6 +97,7 @@ class GpuService:
         self._gpu_lock = threading.Lock()  # one GPU (UART) conversation at a time
         self._publish_lock = threading.Lock()
         self._stop = threading.Event()
+        self._wake = threading.Event()     # the picture changed: publish now, not at the next tick
 
     # ---- CPU side -------------------------------------------------------------------
     def submit(self, op: str, args: list[int], *, sync_mode: str, note: str = "") -> dict:
@@ -148,6 +149,8 @@ class GpuService:
                 if tiles is not None:
                     self.tiles_live = tiles
                 self._fb_stale |= changed
+                if changed:
+                    self._wake.set()
                 self._dirty |= changed or tiles is not None
                 if not self.gpu.double_buffer:
                     self.tears += 1   # single-buffered: each command is visible as soon as it lands
@@ -177,6 +180,7 @@ class GpuService:
     def _worker(self) -> None:
         next_poll = 0.0
         while not self._stop.is_set():
+            self._wake.clear()
             try:
                 if time.monotonic() >= next_poll:
                     next_poll = time.monotonic() + self.idle_poll_s
@@ -186,7 +190,7 @@ class GpuService:
                 self.errors += 1
                 self.log(f"[gpu] {e}")
                 time.sleep(5)
-            self._stop.wait(self.poll_s)
+            self._wake.wait(self.poll_s)   # Google's request spacing (1.1 s) still applies
 
     def poll_once(self) -> int:
         """Run the rows typed into the commands tab by hand (status "queued")."""

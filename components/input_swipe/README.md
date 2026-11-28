@@ -10,6 +10,10 @@ OOS-8 input latch (`SWIPE_INPUT`, port `8005`), a drop-in for `control_calendar`
 - **Left/right: Discord.** A bot posts a message with **◀ LEFT** / **RIGHT ▶** buttons in one
   channel; each click is one turn, from the Discord app on a laptop or a phone. Buttons need no
   privileged intents. Without a token the service still runs (Reels and the HUD pad steer).
+- **Joystick LED:** a queued turn lights the board's top-left corner tile (always wall, never
+  reachable) in that heading's colour at once, through the GPU (`--gpu`, default
+  `http://127.0.0.1:8007`; `--no-led` to turn it off). It goes back to wall when the CPU takes the
+  turn, so the audience sees the input land before the snake turns. tile16 only.
 - **HUD:** `http://127.0.0.1:8005/preview`: the Reels window, a D-pad, **Reset**, the Discord
   state, the queued turns and recent gestures (rejected ones say why).
 

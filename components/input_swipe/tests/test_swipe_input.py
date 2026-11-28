@@ -387,3 +387,44 @@ def test_discord_button_press_acknowledges_then_turns():
     assert [svc_with_bot.read_latch("SYNC")[1]["direction"] for _ in range(2)] == ["UP", "LEFT"]
     assert "token" not in str(bot.status)
     assert svc.health()["discord"] == {"state": "off"}
+
+
+def test_joystick_led_lights_on_a_turn_and_goes_out_when_the_cpu_takes_it():
+    lit = []
+    svc = SwipeInputService(CaptureConfig(headless=True, encoding="tile16"), led=lit.append)
+    svc.enqueue_swipe("LEFT")                        # reversal: ignored, no LED
+    svc.enqueue_swipe("UP")
+    svc.enqueue_swipe("LEFT")
+    assert lit == ["0xF0", "0xFF"]                   # each queued turn, at once
+    svc.read_latch("SYNC")
+    assert lit[-1] == "0xFF"                         # LEFT still waiting
+    svc.read_latch("SYNC")
+    assert lit[-1] == "0x04"                         # taken: back to wall
+    svc.read_latch("SYNC")                           # held heading: no change
+    assert len(lit) == 4
+    svc.reset()
+    assert lit[-1] == "0x04"
+    fifo = SwipeInputService(CaptureConfig(headless=True), led=lit.append)   # grid8: no LED
+    fifo.enqueue_swipe("UP")
+    assert len(lit) == 5
+
+
+def test_gpu_led_posts_the_corner_tile_and_flips_when_double_buffered():
+    import sys as _sys
+    _sys.path.insert(0, str(REPO_ROOT / "components" / "gpu_sheets" / "src"))
+    from http.server import ThreadingHTTPServer
+    from gpu_sheets.gpu import GpuEmulator
+    from gpu_sheets.service import GpuService, make_handler
+    from gpu_sheets.sheets import MemorySheet
+    from components.input_swipe.server import GpuLed
+
+    gpu = GpuService(MemorySheet(), GpuEmulator(), log=lambda *_: None)   # SYNC: double buffered
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(gpu))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    led = GpuLed(f"http://127.0.0.1:{srv.server_address[1]}", log=lambda *_: None)
+    led("0x10")
+    deadline = time.monotonic() + 3
+    while gpu.gpu.frames == 0 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert gpu.read_tile(0x80, sync_mode="SYNC") == 0x10 and gpu.gpu.frames == 1
+    srv.shutdown()

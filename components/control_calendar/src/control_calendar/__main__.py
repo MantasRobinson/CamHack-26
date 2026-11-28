@@ -19,6 +19,8 @@ def _apply(o: Options, args) -> Options:
         o.mock = {m.strip() for m in args.mock.split(",") if m.strip()}
     if getattr(args, "mock_latency", None) is not None:
         o.mock_latency_s = args.mock_latency
+    if getattr(args, "alu_fast", False):
+        o.alu_fast = True
     if getattr(args, "fake_calendar", False):
         o.fake_calendar = True
     if getattr(args, "port", None):
@@ -34,6 +36,8 @@ def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--mock-latency", type=float, help="seconds per mock memory access")
     p.add_argument("--fake-calendar", action="store_true", help="in-memory calendar (no Google)")
     p.add_argument("--sync", choices=["SYNC", "ASYNC"])
+    p.add_argument("--alu-fast", action="store_true",
+                   help="Maps ALU ops ASYNC (~0.6 s), redone in SYNC when flagged stale")
 
 
 def cmd_serve(args) -> int:
@@ -45,6 +49,7 @@ def cmd_serve(args) -> int:
     hub = Hub()
     machine = build_machine(o, emit=hub.publish)
     print(f"[cu] GCAL_CU on http://localhost:{o.port}  clock={o.clock} sync={o.sync_mode} "
+          f"alu={'fast (ASYNC, verified)' if o.alu_fast else o.sync_mode} "
           f"calendar={machine.rom.kind} mocks={machine.subs.mocks() or 'none'}")  # fmt: skip
     uvicorn.run(create_app(machine, hub), host="127.0.0.1", port=o.port, log_level="warning")
     return 0

@@ -6,6 +6,7 @@ param(
     [string]$ReelsBox = "",         # the Reels window: left,top,width,height (default: right half of the screen)
     [ValidateSet("wikipedia", "manual")]
     [string]$Clock = "wikipedia",   # manual: no Wikipedia clock, the dashboard's Run free-runs
+    [switch]$FastAlu,               # Maps ALU ops ASYNC (~0.6 s), redone in SYNC when flagged stale
     [switch]$NoBrowser
 )
 
@@ -82,6 +83,7 @@ try {
 
     $cuArgs = @("-m", "control_calendar", "serve", "--clock", $Clock, "--port", "8000")
     if ($Mock) { $cuArgs += "--fake-calendar" }
+    if ($FastAlu) { $cuArgs += "--alu-fast" }
     $procs += Start-Process -FilePath $Python -ArgumentList $cuArgs -WorkingDirectory $RepoRoot -NoNewWindow -PassThru
 
     if ($Clock -eq "wikipedia") {

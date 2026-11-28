@@ -115,6 +115,9 @@ python -m wikiclock --webhook http://localhost:8000/tick --trigger rising     # 
 .venv/Scripts/python -m control_calendar smoke --program fib_short --mock memory,disk,input,output
 ```
 
+- `--alu-fast` (`[cu] alu_fast`): Maps ALU ops go ASYNC (about 0.6 s instead of about 4 s); a
+  reading the ALU flags `stale_suspected` is redone in SYNC. An unflagged wrong reading would get
+  through, so it is opt-in (`start_all.ps1 -FastAlu`).
 - `--mock` takes any of `memory,disk,input,output,vram`. Mocks are labelled in `/health`, the logs, trace
   descriptions and every `/ws` message. Mock memory holds 32 bytes of RAM plus the loaded program;
   that is the only data state in our code, and only in mock mode. `POST /mock/input {"data": "0x2A"}`

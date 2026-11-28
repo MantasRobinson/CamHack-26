@@ -6,6 +6,10 @@ that repeat or reverse the heading are dropped (reversing into the neck would en
 at most `max_queue` turns wait, so old swipes are never replayed. POST /reset re-arms it for a
 new game (heading RIGHT, queue empty).
 
+Joystick LED: a queued turn lights the board's top-left corner tile (0x80, always wall, never
+reachable) in that heading's colour at once, through the GPU; it goes back to wall when the CPU
+has taken the turn. The audience sees the input land seconds before the snake turns.
+
 FIFO mode (--encoding grid8, the 8x8 snake_swipe program): every swipe is one move, and a SYNC
 read waits for the next swipe (up to --sync-timeout s, then 504).
 """
@@ -14,9 +18,11 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import os
 import sys
 import threading
+import urllib.request
 from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -53,6 +59,48 @@ else:
     )
 
 DEFAULT_PORT = 8005
+LED_TILE, LED_OFF = "0x80", "0x04"   # the top-left wall tile; off = wall
+
+
+class GpuLed:
+    """Sets the LED tile on the GPU from a background thread (latest value wins), so a turn
+    never waits for HTTP. Errors are logged once and otherwise ignored."""
+
+    def __init__(self, gpu_url: str, log=print) -> None:
+        self.gpu_url = gpu_url.rstrip("/")
+        self.log = log
+        self._want: str | None = None
+        self._cond = threading.Condition()
+        self._failed = False
+        threading.Thread(target=self._run, daemon=True, name="gpu-led").start()
+
+    def __call__(self, value: str) -> None:
+        with self._cond:
+            self._want = value
+            self._cond.notify()
+
+    def _post(self, path: str, body: dict | None = None) -> dict:
+        req = urllib.request.Request(self.gpu_url + path, data=json.dumps(body).encode() if body else None,
+                                     headers={"Content-Type": "application/json"},
+                                     method="POST" if body else "GET")
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return json.loads(r.read() or b"{}")
+
+    def _run(self) -> None:
+        while True:
+            with self._cond:
+                self._cond.wait_for(lambda: self._want is not None)
+                value, self._want = self._want, None
+            try:
+                self._post("/gpu", {"op": "TILE", "args": [LED_TILE, value], "sync_mode": "ASYNC",
+                                    "src": "SWIPE_INPUT", "note": "joystick LED"})
+                if self._post("/health").get("sync_mode") == "SYNC":   # double buffered: present it
+                    self._post("/gpu", {"op": "FLIP", "sync_mode": "ASYNC", "src": "SWIPE_INPUT"})
+                self._failed = False
+            except Exception as exc:  # noqa: BLE001 - the LED is decoration; never break input
+                if not self._failed:
+                    self.log(f"[input] joystick LED: GPU at {self.gpu_url} unreachable ({type(exc).__name__})")
+                self._failed = True
 
 
 class SwipeInputError(Exception):
@@ -85,6 +133,7 @@ class SwipeInputService:
         joystick: bool | None = None,
         default_sync_timeout_s: float = 90.0,
         discord: DiscordButtons | None = None,
+        led=None,
     ) -> None:
         self.config = config or CaptureConfig()
         # joystick (tile16 / snake): sticky heading, never blocks, drops repeats and reversals.
@@ -93,6 +142,7 @@ class SwipeInputService:
         if max_queue is None:
             max_queue = 2 if self.joystick else 64
         self.default_sync_timeout_s = default_sync_timeout_s
+        self.led = led if self.joystick else None   # callable(byte hex): the joystick LED tile
         self.discord = discord
         if discord is not None:
             discord.on_press = lambda direction: self.enqueue_swipe(direction, source="discord")
@@ -120,6 +170,8 @@ class SwipeInputService:
         with self._cond:
             self._queue.clear()
             self._last_dir, self._last_data = "RIGHT", self.byte_map["RIGHT"]
+        if self.led:
+            self.led(LED_OFF)
         return {"ok": True, "direction": "RIGHT", "data": self.byte_map["RIGHT"]}
 
     def stop(self) -> None:
@@ -169,6 +221,8 @@ class SwipeInputService:
                 return {"ok": False, "ignored": ignored, "direction": norm, "data": byte_val,
                         "queue_len": len(self._queue)}
             self._queue.append(norm)
+            if self.led:
+                self.led(byte_val)   # the newest queued turn
             if event is not None:
                 self._last_event = event
                 if event.diff_score is not None:
@@ -255,6 +309,8 @@ class SwipeInputService:
                     data = self.byte_map[direction]
                     self._last_dir = direction
                     self._last_data = data
+                    if self.led:
+                        self.led(self.byte_map[self._queue[-1]] if self._queue else LED_OFF)
                     return 200, {
                         "data": data,
                         "direction": direction,
@@ -305,6 +361,8 @@ class SwipeInputService:
             data = self.byte_map[direction]
             self._last_dir = direction
             self._last_data = data
+            if self.led:
+                self.led(self.byte_map[self._queue[-1]] if self._queue else LED_OFF)
             return 200, {
                 "data": data,
                 "direction": direction,
@@ -593,6 +651,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--discord-channel", default=None,
                     help="Channel id for the buttons (env DISCORD_CHANNEL_ID); token from DISCORD_BOT_TOKEN")
     ap.add_argument("--no-discord", action="store_true", help="Don't start the Discord bot")
+    ap.add_argument("--gpu", default="http://127.0.0.1:8007",
+                    help="GPU for the joystick LED tile (tile16 only)")
+    ap.add_argument("--no-led", action="store_true", help="Don't light the joystick LED tile")
     ap.add_argument(
         "--headless",
         "--no-capture",
@@ -627,7 +688,8 @@ def main(argv: list[str] | None = None) -> int:
         discord = DiscordButtons(token, int(channel), on_press=lambda _d: None)
     else:
         print("[input] Discord off: set DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID in .env", flush=True)
-    service = SwipeInputService(cfg, max_queue=args.max_queue, discord=discord,
+    led = None if args.no_led or cfg.encoding != "tile16" else GpuLed(args.gpu)
+    service = SwipeInputService(cfg, max_queue=args.max_queue, discord=discord, led=led,
                                 default_sync_timeout_s=args.sync_timeout)
     print(f"[input] SWIPE_INPUT on http://{args.host}:{args.port}  encoding={cfg.encoding}  "
           f"mode={'joystick' if service.joystick else 'fifo'}  "

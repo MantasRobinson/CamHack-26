@@ -32,14 +32,15 @@ class Subsystems:
         return {n: getattr(self, n).health() for n in ("alu", *MOCKABLE)}
 
 
-def build(urls: dict[str, str], mock: set[str], mock_latency_s: float = 0.0) -> Subsystems:
+def build(urls: dict[str, str], mock: set[str], mock_latency_s: float = 0.0,
+          alu_fast: bool = False) -> Subsystems:
     from ..mocks import MockDisk, MockInput, MockMemory, MockOutput
 
     unknown = mock - set(MOCKABLE)
     if unknown:
         raise ValueError(f"cannot mock {sorted(unknown)}; choose from {MOCKABLE}")
     return Subsystems(
-        alu=AluAdapter(urls["alu"]),
+        alu=AluAdapter(urls["alu"], fast=alu_fast),
         memory=MockMemory(mock_latency_s) if "memory" in mock else LiveMemory(urls["memory"]),
         disk=MockDisk() if "disk" in mock else LiveDisk(urls["disk"]),
         input=MockInput() if "input" in mock else LiveInput(urls["input"]),

@@ -24,7 +24,7 @@ The Sheet trails the GPU by about a second. That keeps the CPU's path free of Go
 | `vram` | 64 × 24 cells, 16 px square, with no gridlines. Each cell's background colour is a pixel, from the 16-colour CGA palette. |
 | `tiles` | 16 × 8 cells: the tile map, one tile byte per cell as hex text (`0x04`). Written at start-up and at every publish after a tile command, always from the GPU's tile memory. The CPU's `ASYNC` VRAM reads come from this tab. |
 
-Google allows about 60 reads and 60 writes a minute per user, so the service makes at most about one request a second. Each publish (every `--poll-s`, default 1 s, only if something changed) writes the new log rows, the VRAM repaint and the tile map in a single `batchUpdate`. Every 5 s one read picks up hand-typed rows. Each `ASYNC` `POST /vram/read` is one more read.
+Google allows about 60 reads and 60 writes a minute per user, so the service makes at most about one request a second. A publish runs as soon as the picture changes (else every `--poll-s`, default 1 s, if anything changed) and writes the new log rows plus only the pixels and tile cells that changed since the last publish, in a single `batchUpdate` (the first one after start-up writes everything). Every 5 s one read picks up hand-typed rows. Each `ASYNC` `POST /vram/read` is one more read.
 
 ## Tile map (memory-mapped VRAM for the CPU)
 

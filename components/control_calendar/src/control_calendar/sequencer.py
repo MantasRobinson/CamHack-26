@@ -139,7 +139,7 @@ class Machine:
 
     # ---- clock ---------------------------------------------------------------------------
 
-    def tick(self, info: dict | None = None, *, manual: bool = False) -> dict:
+    def tick(self, info: dict | None = None, *, manual: bool = False, run_gen: int | None = None) -> dict:
         info = info or {}
         edge = str(info.get("edge") or "RISING").upper()
         reason = None
@@ -173,8 +173,14 @@ class Machine:
         sync_mode = self.sync_mode
         t = threading.Thread(target=self._cycle, args=(cid, sync_mode, locked), daemon=True)
         with self._lock:
+            # a free-run tick re-checks under the lock Pause takes, so none slips in after Pause
+            if run_gen is not None and (self.state != "running" or run_gen != self._run_gen):
+                if locked:
+                    self._busy.release()
+                return {"accepted": False, "reason": "not_running", "cu_cycle_id": None,
+                        "halted": self.state == "halted"}
             self._threads = [th for th in self._threads if th.is_alive()] + [t]
-        t.start()
+            t.start()   # inside the lock: wait_idle never sees it registered but not yet alive
         return {"accepted": True, "reason": None, "cu_cycle_id": cid, "halted": False}
 
     def wait_idle(self, timeout_s: float = 30.0) -> bool:
@@ -499,8 +505,9 @@ class Machine:
                 threading.Thread(target=self._free_run, args=(self._run_gen,), daemon=True,
                                  name="cu-free-run").start()
         elif action == "pause":
-            if self.state != "halted":
-                self.state = "paused"
+            with self._lock:
+                if self.state != "halted":
+                    self.state = "paused"
         elif action == "step":
             return self.tick({"edge": "RISING", "title": "manual step"}, manual=True)
         elif action == "reset":
@@ -520,8 +527,9 @@ class Machine:
         """Manual clock + Run: tick again as soon as each instruction retires, until Pause,
         HLT, an error (which pauses) or a newer Run."""
         while self.state == "running" and gen == self._run_gen:
-            if not self.tick({"edge": "RISING", "title": "free run"}, manual=True)["accepted"]:
-                time.sleep(0.05)  # busy: an instruction is still running
+            r = self.tick({"edge": "RISING", "title": "free run"}, manual=True, run_gen=gen)
+            if not r["accepted"]:
+                time.sleep(0.05)  # busy: an instruction is still running (or paused: loop exits)
             self.wait_idle(timeout_s=600.0)
 
     def _resume_clock(self) -> None:
