@@ -3,7 +3,7 @@
 [cu]
 port = 8000
 sync_mode = "SYNC"        # SYNC | ASYNC
-clock = "manual"          # manual | wikipedia
+clock = "manual"          # manual (Step, or Run free-runs) | wikipedia (one edit, one tick)
 trace_scale = 60.0        # calendar seconds per real second (1 s -> 1 min)
 trace_start = "2001-01-08"
 mock = []                 # any of "memory", "disk", "input", "output", "vram"

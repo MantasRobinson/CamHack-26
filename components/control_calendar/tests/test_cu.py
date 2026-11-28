@@ -295,7 +295,26 @@ def test_tick_filters():
     assert r.m.tick({"cycle": 2, "edge": "FALLING"})["reason"] == "falling_edge"
     m = Rig(clock="manual")
     m.m.control("run")
-    assert m.m.tick({"cycle": 3})["reason"] == "manual_clock"
+    assert m.m.tick({"cycle": 3})["reason"] == "manual_clock"  # outside ticks; Run free-runs
+    m.m.control("pause")
+
+
+def test_manual_clock_run_free_runs_to_halt_and_pause_stops_it():
+    r = Rig(clock="manual")
+    r.m.control("load", "fib_short")
+    r.m.control("run")                       # no Step, no clock: runs by itself
+    deadline = time.monotonic() + 30
+    while r.m.state != "halted" and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert r.m.state == "halted" and r.m.get_state()["outputs"] == ["0x00", "0x01", "0x01", "0x02", "0x03"]
+    r.load([("0x90", "0x00")])               # JMP 0x00: never halts
+    r.m.control("run")
+    time.sleep(0.2)
+    r.m.control("pause")
+    assert r.m.wait_idle(10)
+    retired = r.m.get_state()["retired"]
+    time.sleep(0.2)
+    assert r.m.state == "paused" and 0 < retired == r.m.get_state()["retired"]
 
 
 def test_no_arithmetic_operators_on_data_in_glue():

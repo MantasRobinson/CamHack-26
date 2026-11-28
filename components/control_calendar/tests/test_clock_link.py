@@ -81,6 +81,7 @@ def test_manual_clock_never_calls_the_clock():
     rig = Rig(clock="manual")
     rig.m.clock_link = clock = RecordingClock()
     rig.m.control("run")
+    rig.m.control("pause")  # stop the free-run loop
     assert clock.calls == 0
 
 

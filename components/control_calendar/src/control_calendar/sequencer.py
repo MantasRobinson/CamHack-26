@@ -91,6 +91,7 @@ class Machine:
         self._lock = threading.Lock()
         self._inflight: dict[int, str | None] = {}
         self._threads: list[threading.Thread] = []
+        self._run_gen = 0  # bumped by every `run`, so an older free-run loop stops
         # Trace day: one calendar day per run (timing telemetry only).
         last = None
         try:
@@ -493,6 +494,10 @@ class Machine:
                 raise CuError("HALTED", "machine is halted: reset or load first")
             self.state = "running"
             self._resume_clock()
+            if self.clock == "manual":
+                self._run_gen += 1
+                threading.Thread(target=self._free_run, args=(self._run_gen,), daemon=True,
+                                 name="cu-free-run").start()
         elif action == "pause":
             if self.state != "halted":
                 self.state = "paused"
@@ -510,6 +515,14 @@ class Machine:
         else:
             raise CuError("BAD_REQUEST", f"unknown action {action!r}")
         return None
+
+    def _free_run(self, gen: int) -> None:
+        """Manual clock + Run: tick again as soon as each instruction retires, until Pause,
+        HLT, an error (which pauses) or a newer Run."""
+        while self.state == "running" and gen == self._run_gen:
+            if not self.tick({"edge": "RISING", "title": "free run"}, manual=True)["accepted"]:
+                time.sleep(0.05)  # busy: an instruction is still running
+            self.wait_idle(timeout_s=600.0)
 
     def _resume_clock(self) -> None:
         """The clock pauses itself when we report HLT; `run` starts it again (best effort)."""
