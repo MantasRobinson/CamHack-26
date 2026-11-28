@@ -19,3 +19,9 @@ window_b_pos = [720, 0]
 min_request_interval_s = 3.0
 stable_s = 1.0
 load_timeout_s = 30.0
+
+[build]
+interval_s = 3.0               # at most one Google request every 3 s
+max_iterations = 3
+target_residual_units = 0.1
+junction_clear_m = 60.0          # keep points this far from side-road junctions

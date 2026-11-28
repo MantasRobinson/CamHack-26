@@ -1,12 +1,17 @@
-"""Build number_line.json once: W[k] / E[k] = points k·unit_m along the Eyre Highway from P0.
+"""Build number_line.json once: W[k] / E[k] = points kÂ·unit_m along the Eyre Highway from P0.
 
-Uses the public OSRM server (router.project-osrm.org). Build-time only; never runs at run time.
+Road shape from the public OSRM server (Google's payload has no polyline); distances from Google:
+P0->W[k] / P0->E[k] are measured in Google Maps every 25 units and the points re-spaced until every
+checkpoint is within build.target_residual_units. Build-time only; never runs at run time.
 Usage: python scripts/build_number_line.py
 """
 
+import asyncio
 import bisect
+import datetime
 import json
 import math
+import time
 import tomllib
 from pathlib import Path
 
@@ -20,7 +25,8 @@ OSRM = "https://router.project-osrm.org"
 # Far anchors beyond 255 km each way; only the number-line span must be on the Eyre Highway.
 WEST_ANCHOR = (-32.0389, 126.0956)  # Cocklebiddy
 EAST_ANCHOR = (-31.4777, 131.8350)  # Yalata
-ROAD = "Eyre Highway"
+ROAD = "Eyre Highway"  # OSRM name
+ROADS_GOOGLE = {"National Highway 1", "National Highway A1"}  # Google names
 
 
 def osrm(client: httpx.Client, path: str, **params: str) -> dict:
@@ -92,8 +98,129 @@ def on_road(client: httpx.Client, p: list[float]) -> bool:
     return wp["name"] == ROAD and wp["distance"] < 30
 
 
+def interp(x: float, xs: list[float], ys: list[float]) -> float:
+    """Piecewise-linear y(x) through the knots, extrapolating the end segments."""
+    j = min(max(bisect.bisect_right(xs, x) - 1, 0), len(xs) - 2)
+    return ys[j] + (x - xs[j]) * (ys[j + 1] - ys[j]) / (xs[j + 1] - xs[j])
+
+
+def junction_chains(coords: list, cum: list[float], steps: list, s0: float) -> list[float]:
+    """Signed chainage from P0 (east positive) of every real junction (3+ roads) on the route."""
+    out = []
+    for st in steps:
+        for ix in st.get("intersections", []):
+            if len(ix["bearings"]) >= 3:
+                lng, lat = ix["location"]
+                out.append(project(coords, cum, (lat, lng)) - s0)
+    return sorted(out)
+
+
+def make_clear(junctions: list[float], clear_m: float):
+    """clear(side, chain) -> nearest chainage at least clear_m from every junction (5 m search)."""
+
+    def clear(side: str, chain: float) -> float:
+        js = [-j for j in junctions] if side == "W" else junctions
+        for step in range(int(3 * clear_m / 5) + 1):
+            for c in (chain + 5 * step, chain - 5 * step):
+                if all(abs(c - j) >= clear_m for j in js):
+                    return c
+        raise RuntimeError(f"{side} chainage {chain:.0f} m has no junction-free spot nearby")
+
+    return clear
+
+
+async def google_correct(p0, place, clear, unit_m: float, n: int, cfg: dict, bcfg: dict) -> dict:
+    """Re-space W/E so Google's own distance from P0 is k·unit_m at every checkpoint.
+
+    place(side, chain_m) -> [lat, lng]; clear(side, chain_m) moves a chainage off junctions.
+    Returns {side: chainages, "checkpoints": [...], "worst_m": float}.
+    """
+    from alu_maps.browser import MapsWindow
+    from playwright.async_api import async_playwright
+
+    ks = [*range(25, n, 25), n - 1]
+    knots = {side: ([0.0, (n - 1) * unit_m], [0.0, (n - 1) * unit_m]) for side in "WE"}
+
+    def raw_chain(side: str, k: int) -> float:
+        gs, cs = knots[side]
+        return interp(k * unit_m, gs, cs)
+
+    def chain_of(side: str, k: int) -> float:
+        return clear(side, raw_chain(side, k))
+
+    log: list[dict] = []
+    async with async_playwright() as pw:
+        win = MapsWindow(
+            "build",
+            ROOT / ".profiles" / "window_a",
+            bcfg["window_a_pos"],
+            bcfg["window_size"],
+            bcfg["locale"],
+        )
+        await win.start(pw)
+        last = 0.0
+        try:
+            for it in range(cfg["max_iterations"]):
+                worst = 0.0
+                # Both sides measured eastbound (W[k]->P0, P0->E[k]), like ADD routes:
+                # P0->W[k] starts with a U-turn at the WA border checkpoint.
+                for side in "WE":
+                    g, cs = [], []
+                    for k in ks:
+                        await asyncio.sleep(max(0.0, last + cfg["interval_s"] - time.monotonic()))
+                        last = time.monotonic()
+                        c = chain_of(side, k)
+                        pt = tuple(place(side, c))
+                        o, d = (pt, p0) if side == "W" else (p0, pt)
+                        r = await win.read_sync(o, d, 30.0, 1.0)
+                        bad_roads = set(r.roads) - ROADS_GOOGLE
+                        uturn = any("u-turn" in m.lower() for m in r.raw["maneuvers"])
+                        if uturn or bad_roads or not r.roads:
+                            raise RuntimeError(
+                                f"{side}[{k}] route {r.raw['maneuvers']} via {r.roads}"
+                            )
+                        res = r.distance_m - k * unit_m
+                        worst = max(worst, abs(res))
+                        g.append(r.distance_m)
+                        cs.append(c)
+                        log.append(
+                            {
+                                "iteration": it,
+                                "side": side,
+                                "k": k,
+                                "chain_m": round(c, 1),
+                                "point": pt,
+                                "google_m": r.distance_m,
+                                "displayed_text": r.displayed_text,
+                                "residual_m": round(res, 1),
+                                "heading_text": r.heading_text,
+                            }
+                        )
+                        print(
+                            f"iter {it} {side}[{k:3}] google {r.distance_m:9.0f} m  "
+                            f"residual {res:+7.1f} m  {r.heading_text}"
+                        )
+                    knots[side] = ([0.0, *g], [0.0, *cs])
+                if worst <= cfg["target_residual_units"] * unit_m:
+                    break
+                print(f"iter {it}: worst {worst:.0f} m, re-spacing")
+            else:
+                raise RuntimeError(f"checkpoint residual {worst:.0f} m still above target")
+        finally:
+            await win.close()
+    chains = {side: [chain_of(side, k) for k in range(n)] for side in "WE"}
+    moved = [
+        {"side": side, "k": k, "shift_m": round(c - raw_chain(side, k), 1)}
+        for side in "WE"
+        for k, c in enumerate(chains[side])
+        if c != raw_chain(side, k)
+    ]
+    return {**chains, "checkpoints": log, "worst_m": worst, "moved": moved}
+
+
 def main() -> None:
-    cfg = tomllib.loads((ROOT / "config.toml").read_text(encoding="utf-8"))["number_line"]
+    full = tomllib.loads((ROOT / "config.toml").read_text(encoding="utf-8"))
+    cfg = full["number_line"]
     unit_m, n = float(cfg["unit_m"]), int(cfg["size"])
     with httpx.Client(headers={"User-Agent": "oos8-alu-build/0.1"}) as client:
         snap = osrm(client, f"/nearest/v1/driving/{lnglat(tuple(cfg['p0_approx']))}")["waypoints"][
@@ -107,9 +234,19 @@ def main() -> None:
         span = (n - 1) * unit_m
         check_names(steps, s0 - span, s0 + span)
         p0 = tuple(point_at(coords, cum, s0))
+
         # Route runs west -> east, so W[k] is behind s0 and E[k] ahead of it.
-        west = [point_at(coords, cum, s0 - k * unit_m) for k in range(n)]
-        east = [point_at(coords, cum, s0 + k * unit_m) for k in range(n)]
+        def place(side: str, chain_m: float) -> list[float]:
+            return point_at(coords, cum, s0 - chain_m if side == "W" else s0 + chain_m)
+
+        junctions = junction_chains(coords, cum, steps, s0)
+        clear = make_clear(junctions, full["build"]["junction_clear_m"])
+        fix = asyncio.run(
+            google_correct(p0, place, clear, unit_m, n, full["build"], full["browser"])
+        )
+        print(f"{len(junctions)} junctions; moved off junctions: {fix['moved']}")
+        west = [place("W", c) for c in fix["W"]]
+        east = [place("E", c) for c in fix["E"]]
         for label, p in (("W[255]", west[-1]), ("E[255]", east[-1])):
             if not on_road(client, p):
                 raise RuntimeError(f"{label} {p} is not on the {ROAD}")
@@ -124,7 +261,18 @@ def main() -> None:
         "p0_name": "Border Village",
         "unit_m": unit_m,
         "time_zones": {"W": "Australia/Eucla", "E": "Australia/Adelaide"},
-        "source": "OSRM router.project-osrm.org, one west->east route, linear interpolation",
+        "provenance": {
+            "build_date": datetime.date.today().isoformat(),
+            "geometry_source": "OSRM router.project-osrm.org, one west->east route "
+            "(Google's directions payload carries no route polyline)",
+            "distance_source": "Google Maps: W[k]->P0 and P0->E[k] (eastbound) checkpoints "
+            "every 25 units, points re-spaced piecewise-linearly between checkpoints, "
+            "then moved off road junctions",
+            "junction_clear_m": full["build"]["junction_clear_m"],
+            "worst_checkpoint_residual_m": round(fix["worst_m"], 1),
+            "moved_off_junctions": fix["moved"],
+            "checkpoints": fix["checkpoints"],
+        },
         "W": west,
         "E": east,
     }
