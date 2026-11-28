@@ -17,5 +17,6 @@ Our code only moves data between apps and never computes: the real work happens 
 | Input | YouTube livestream | [input_youtube](components/input_youtube/) | `feat/INPUT` | 8005 | TBD |
 | Input | Barcode | [input_barcode](components/input_barcode/) | `feat/INPUT` | 8005 | TBD |
 | Output | Strava | [output_strava](components/output_strava/) | `feat/OUTPUT` | 8006 | TBD |
+| Telemetry relay | — | — | — | 8080 (`ws://localhost:8080/telemetry`) | Gareth (with n8n) |
 
 See [CONVENTIONS.md](CONVENTIONS.md) before contributing, and [docs/architecture.md](docs/architecture.md).
