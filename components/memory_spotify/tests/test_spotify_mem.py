@@ -555,4 +555,26 @@ def test_quota_tracker_and_cached_dump():
         assert q2["retry_after_s"] > 0
 
 
+def test_quota_tracker_resets_when_app_fingerprint_changes(tmp_path: Path):
+    from spotify_mem import QuotaTracker
+
+    state_file = tmp_path / ".spotify_quota.json"
+    q_app1 = QuotaTracker(budget_24h=1000, state_path=state_file, app_fingerprint="app_aaa")
+    q_app1.record_call()
+    q_app1.record_429(3600)
+    assert q_app1.snapshot()["calls_24h"] == 1
+    assert q_app1.snapshot()["retry_after_s"] > 0
+
+    # Same app fingerprint reloads persisted state
+    q_same = QuotaTracker(budget_24h=1000, state_path=state_file, app_fingerprint="app_aaa")
+    assert q_same.snapshot()["calls_24h"] == 1
+    assert q_same.snapshot()["retry_after_s"] > 0
+
+    # Different app fingerprint resets quota & cooldown cleanly
+    q_app2 = QuotaTracker(budget_24h=1000, state_path=state_file, app_fingerprint="app_bbb")
+    assert q_app2.snapshot()["calls_24h"] == 0
+    assert q_app2.snapshot()["retry_after_s"] == 0
+
+
+
 

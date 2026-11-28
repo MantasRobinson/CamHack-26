@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import time
@@ -223,9 +224,15 @@ class QuotaTracker:
 
     WINDOW_S = 86400.0
 
-    def __init__(self, budget_24h: int = 1000, state_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        budget_24h: int = 1000,
+        state_path: Path | None = None,
+        app_fingerprint: str = "",
+    ) -> None:
         self.budget_24h = max(1, int(budget_24h))
         self._state_path = state_path
+        self.app_fingerprint = app_fingerprint
         self._timestamps: list[float] = []
         self._cooldown_until: float = 0.0
         self._load()
@@ -235,6 +242,9 @@ class QuotaTracker:
             return
         try:
             data = json.loads(self._state_path.read_text(encoding="utf-8"))
+            if self.app_fingerprint and data.get("app_fingerprint") != self.app_fingerprint:
+                # Credentials switched to a different Spotify app; discard old app's quota state
+                return
             now = time.time()
             cutoff = now - self.WINDOW_S
             self._timestamps = [
@@ -251,6 +261,7 @@ class QuotaTracker:
             return
         try:
             payload = {
+                "app_fingerprint": self.app_fingerprint,
                 "timestamps": self._timestamps,
                 "cooldown_until": self._cooldown_until,
             }
@@ -448,9 +459,15 @@ class SpotifyMemoryService:
         self._owns_client = http_client is None
         self._http = http_client or httpx.AsyncClient(timeout=20.0)
         self._rate_limiter = AsyncRateLimiter(config.min_request_interval_ms)
+        app_fp = (
+            hashlib.sha256(config.client_id.encode("utf-8")).hexdigest()[:12]
+            if config.client_id
+            else ""
+        )
         self._quota = QuotaTracker(
             budget_24h=config.daily_quota_budget,
             state_path=Path(config.quota_state_path) if config.quota_state_path else None,
+            app_fingerprint=app_fp,
         )
         self._token_manager = SpotifyTokenManager(
             client_id=config.client_id,
@@ -1313,6 +1330,13 @@ def create_app(
     @app.get("/health")
     async def health() -> dict[str, Any]:
         ram_key = service._effective_bank_key("ram")
+        snap = service._last_written_snap.get(ram_key)
+        if not snap:
+            cached = service._cached_snap_tracks.get(ram_key)
+            if cached:
+                snap = cached[0]
+            elif service.using_mock:
+                snap = service._mock_banks[ram_key].cdn_snapshot_id
         return {
             "status": "ok",
             "sync_mode": service.sync_mode,
@@ -1322,7 +1346,7 @@ def create_app(
             "bank_size": service.config.bank_size,
             "active_ram_size": service.active_ram_size,
             "bank1_configured": bool(service.config.ram_bank1_playlist_id),
-            "snapshot_id": service._last_written_snap.get(ram_key),
+            "snapshot_id": snap,
             "stale_read_count": service.stale_read_count,
             "seq": service.seq,
             "quota": service._quota.snapshot(),

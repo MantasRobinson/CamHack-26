@@ -361,6 +361,18 @@
       font-size: 0.83rem;
     }
 
+    .toggle-line > span:first-child { white-space: nowrap; }
+
+    .now-playing-text {
+      font-size: 0.78rem;
+      color: var(--text);
+      max-width: 220px;
+      text-align: right;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
     .toggle-line:last-child { margin-bottom: 0; }
 
     input[type="range"] {
@@ -557,8 +569,12 @@
 
     .lut-strip {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 7px;
+    }
+
+    @media (max-width: 720px) {
+      .lut-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
 
     .lut-item {
@@ -649,8 +665,10 @@
 
     .quota-head {
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: baseline;
+      gap: 4px 10px;
       font-family: var(--mono);
       font-size: 0.72rem;
     }
@@ -764,7 +782,7 @@
         </div>
         <div class="toggle-line">
           <span>Now Playing:</span>
-          <span id="nowPlaying" class="art-caption" style="max-width: 210px; text-align: right;">Idle</span>
+          <span id="nowPlaying" class="now-playing-text">Idle</span>
         </div>
         <div class="btn-row" style="margin-top: 8px;">
           <button id="activateSdkBtn">Reconnect SDK</button>
@@ -846,6 +864,7 @@
       sdkPlayer: null,
       lastListenAt: 0,
       lastSeq: null,
+      lastSnap: null,
       eqTimer: null,
     };
 
@@ -940,8 +959,11 @@
     function playByteChime(byteVal, baseDelayS = 0) {
       const hi = (byteVal >> 4) & 0x0F;
       const lo = byteVal & 0x0F;
-      playTone(NIBBLE_FREQS[hi], baseDelayS, 0.11);
-      playTone(NIBBLE_FREQS[lo], baseDelayS + 0.08, 0.13);
+      // Play both high and low nibble tones simultaneously as a 2-note chord
+      playTone(NIBBLE_FREQS[hi], baseDelayS, 0.22);
+      if (lo !== hi) {
+        playTone(NIBBLE_FREQS[lo], baseDelayS, 0.22);
+      }
       pulseEq(700);
     }
 
@@ -953,6 +975,13 @@
         artist: "",
         album_art: "",
       };
+    }
+
+    function shortNibbleLabel(meta) {
+      if (meta.artist === "OOS-8 Mock LUT") {
+        return `${meta.hex} Mock`;
+      }
+      return meta.name || meta.hex;
     }
 
     function makeArtElement(nibbleIdx, imgClass, chipClass) {
@@ -1059,7 +1088,11 @@
           return;
         }
         const addrHex = `0x${addr.toString(16).toUpperCase().padStart(2, "0")}`;
-        el.lastAction.textContent = `Playing ${body.status} @ ${addrHex} (slot ${body.offset_position})`;
+        const playLabel = body.status === "mock_playing"
+          ? `Mock @ ${addrHex} (slot ${body.offset_position})`
+          : `Playing @ ${addrHex} (slot ${body.offset_position})`;
+        el.nowPlaying.textContent = playLabel;
+        el.nowPlaying.title = `${body.context_uri} • offset ${body.offset_position}`;
         addLog(`Playback ${body.status} @ ${addrHex} (slot ${body.offset_position})`, "ok");
         pulseEq(1400);
       } catch (err) {
@@ -1144,7 +1177,7 @@
           slot.appendChild(makeArtElement(nib, "", "art-chip"));
           const cap = document.createElement("span");
           cap.className = "art-caption";
-          cap.textContent = meta.name;
+          cap.textContent = shortNibbleLabel(meta);
           cap.title = `${meta.hex} — ${meta.name}`;
           slot.appendChild(cap);
           artPair.appendChild(slot);
@@ -1202,14 +1235,25 @@
     function updateQuotaMeter(quota, isMock) {
       if (!quota) return;
       const pct = Math.max(0, Math.min(100, quota.pct_remaining ?? 100));
-      el.quotaBarFill.style.width = `${pct}%`;
+      const barBg = el.quotaBarFill.parentElement;
 
       if (quota.retry_after_s > 0) {
+        el.quotaBarFill.style.width = "0%";
         el.quotaBarFill.style.background = "var(--red)";
+        if (barBg) {
+          barBg.style.borderColor = "var(--red)";
+          barBg.style.background = "rgba(239, 68, 68, 0.22)";
+        }
         el.quotaText.textContent = `429 Cooldown: ${formatDuration(quota.retry_after_s)}`;
         el.quotaNote.textContent = `Used ${quota.calls_24h} calls in 24h (${quota.calls_last_min}/min). Failover active.`;
         return;
       }
+
+      if (barBg) {
+        barBg.style.borderColor = "var(--border)";
+        barBg.style.background = "#0a0f18";
+      }
+      el.quotaBarFill.style.width = `${pct}%`;
 
       if (isMock) {
         el.quotaBarFill.style.background = "var(--cyan)";
@@ -1227,7 +1271,11 @@
 
     function updateTelemetry(health, dump) {
       const seq = (dump && dump.seq !== undefined ? dump.seq : health.seq) ?? 0;
-      const snap = (dump && dump.snapshot_id) || health.snapshot_id || "--";
+      const incomingSnap = (dump && dump.snapshot_id) || health.snapshot_id;
+      if (incomingSnap) {
+        state.lastSnap = incomingSnap;
+      }
+      const snap = state.lastSnap || "--";
       const staleCount = (dump && dump.stale_read_count !== undefined ? dump.stale_read_count : health.stale_read_count) ?? 0;
       const isMock = Boolean(health.mock_mode);
       const isFailover = Boolean(health.failover_mock || (dump && dump.failover_mock));
@@ -1459,6 +1507,9 @@
       if (state.chimeEnabled) {
         ensureAudioCtx();
         playTone(NIBBLE_FREQS[0xF], 0, 0.09);
+        el.lastAction.textContent = "Chime enabled (plays dual-nibble chord)";
+      } else {
+        el.lastAction.textContent = "Chime muted";
       }
       el.chimeBtn.textContent = state.chimeEnabled ? "ON" : "OFF";
       el.chimeBtn.className = state.chimeEnabled ? "active" : "";
@@ -1468,6 +1519,7 @@
       ensureAudioCtx();
       NIBBLE_FREQS.forEach((freq, i) => playTone(freq, i * 0.07, 0.08));
       pulseEq(1200);
+      el.lastAction.textContent = "Playing 0x0–0xF reference scale";
       addLog("Played 0x0–0xF chiptune reference scale");
     });
 
