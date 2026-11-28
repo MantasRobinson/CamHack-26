@@ -15,7 +15,7 @@ None of these apps were designed to agree with each other on time or state. Each
 It fits the theme on three levels:
 
 - The parts are out of sync with each other. Every part runs on a different app with a different speed and delay, much like separate clock domains in a real chip.
-- Some parts only work because they're out of sync. The RAM is delay-line memory: data exists only while Slack messages are waiting to be delivered. The clock speeds up and slows down with global Wikipedia activity.
+- Some parts only work because they're out of sync. The clock speeds up and slows down with global Wikipedia activity. Memory has to work around Spotify's CDN serving old playlists, and the hard drive works around Lichess serving old games.
 - We solve the same desync problems real CPU designers face, including stale reads, race conditions, cache coherence and clock skew, using absurd materials.
 
 | Part | App |
@@ -24,7 +24,7 @@ It fits the theme on three levels:
 | Memory | Spotify |
 | ALU | Google Maps |
 | Output | Strava |
-| Input | YouTube livestream or barcode |
+| Input | Twitch livestream chat (YouTube chat or barcode as alternatives) |
 | Control Unit | n8n |
 | Clock | Wikipedia |
 
@@ -32,50 +32,62 @@ It fits the theme on three levels:
 
 ## 1. Machine Overview & Word Geometry
 
-- **Architecture Name:** OoS-8 (8-Bit Out-of-Sync General-Purpose Computer)
-- **Data Word Size:** 8 bits (0x00 to 0xFF, unsigned 0–255)
-- **Address Bus Width:** 8 bits (0x00 to 0xFF, 256 addressable locations; default active RAM bank is 32 bytes for single-request Spotify API efficiency)
-- **Instruction Format:** Fixed-width 16-bit instructions (2 bytes per instruction, stored in a dedicated Program ROM Spotify playlist)
-  - Byte 0: `[4-bit OPCODE][4-bit DST_REG]`
-  - Byte 1: `[8-bit SRC_ADDR / IMMEDIATE]`
-- **Core Architectural Rule:** Glue code (n8n + thin protocol adapters) only performs format transcoding and API routing. It performs zero arithmetic, zero persistent state storage, and zero internal clock generation.
+- **Architecture:** OoS-8 v0.1, an 8-bit accumulator machine. The full instruction reference is [isa.md](isa.md), which is the single source of truth. The assembler is `components/memory_spotify/oos8_asm.py` (`cpu/asm.py` is equivalent).
+- **Data word:** 8 bits, unsigned 0–255. Arithmetic wraps mod 256.
+- **Registers:**
+  - `A` (accumulator)
+  - `PC` (program counter)
+  - Flags `Z` (zero) and `C` (carry/borrow)
+- **Instruction format:** fixed 16-bit instructions, 2 bytes each:
+  - Byte 0: `[8-bit OPCODE]`. The high nibble is the class: `0x0_` memory, `0x1_` ALU, `0x2_` jump, `0x3_` I/O.
+  - Byte 1: `[8-bit OPERAND]`, which is an address, an immediate value or a jump target. It is `0x00` when unused.
+  - `PC` advances by 2 after every non-jump instruction.
+- **Von Neumann memory:**
+  - Program and data share one address space. This is the `memory_spotify` default, `MEMORY_LAYOUT=unified`.
+  - The assembler places `.byte` data straight after the code.
+  - A program is loaded by flashing its bytes with `POST /mem/flash`.
+- **Core architectural rule:** glue code (n8n plus thin protocol adapters) only does format transcoding and API routing. It does no arithmetic, stores no persistent state and generates no internal clock.
 
 ### Memory Map (8-Bit Address Space)
 
 | Address Range | Size | Mapped Hardware / Platform | Access | Purpose |
 |---------------|------|----------------------------|--------|---------|
-| 0x00 – 0x03 | 4 bytes | Spotify RAM Playlist (Zero-Page) | R/W | General-Purpose Registers R0, R1, R2, R3 |
-| 0x04 | 1 byte | Spotify RAM Playlist (Zero-Page) | R/W | Program Counter (PC) |
-| 0x05 | 1 byte | Spotify RAM Playlist (Zero-Page) | R/W | Stack Pointer (SP, grows downward from 0x1F) |
-| 0x06 | 1 byte | Spotify RAM Playlist (Zero-Page) | R/W | Status Flags Register (bit 0 = Z, bit 1 = N/Borrow, bit 2 = C/Overflow, bit 3 = IRQ) |
-| 0x07 | 1 byte | Spotify RAM Playlist (Zero-Page) | R/W | Scratch / Accumulator (ACC) |
-| 0x08 – 0x1F | 24 bytes | Spotify RAM Playlist (Main Bank) | R/W | General-Purpose Random-Access Memory (variables, arrays, call stack) |
-| 0x20 | 1 byte | Barcode Scanner (MMIO) | R | Input Data Register (latched 8-bit value from scanned barcode) |
-| 0x21 | 1 byte | Strava + ML GPU (MMIO) | W | Output Port (writing a byte dispatches a GPX render + ML classification) |
-| 0x22 – 0x23 | 2 bytes | Lichess Hard Drive Controller (MMIO) | R/W | 0x22 = Disk Sector/Game ID, 0x23 = Disk Data Byte |
+| 0x00 – 0x2C | 45 bytes | Spotify memory, bank 0 | R/W | Program and data (loaded with `POST /mem/flash`) |
+| 0x2D | 1 byte | Spotify memory, bank 0 | R/W | `A`, the accumulator (proposed; n8n owner to confirm) |
+| 0x2E | 1 byte | Spotify memory, bank 0 | R/W | `PC`, the program counter (proposed) |
+| 0x2F | 1 byte | Spotify memory, bank 0 | R/W | `FLAGS`: bit 0 = Z, bit 1 = C (proposed) |
+| 0x30 – 0x5F | 48 bytes | Spotify memory, bank 1 (optional) | R/W | More program and data (`SPOTIFY_RAM_BANK1_PLAYLIST_ID`) |
+
+Notes on the memory map:
+- **Registers:** they live in Spotify memory, so glue code keeps no state. Flashing a program zero-pads the bank, which also resets `A`, `PC` and `FLAGS` to 0.
+- **No memory-mapped I/O:** input and output are the `IN` and `OUT` instructions, which the control unit routes to `TWITCH_IN` (port 8005) and `STRAVA_GPU` (port 8006).
+- **The Lichess hard drive** has no instructions in v0.1. The control unit uses it to boot and save programs, which means copying a sector into Spotify memory, or memory into a sector (§4.4).
 
 ### General-Purpose Instruction Set (ISA)
 
-Because ADD, SUB, CMP, conditional jumps, and indirect/direct RAM access are all supported, the machine is Turing-complete and can execute any general-purpose 8-bit program (not just Fibonacci).
+| Opcode | Mnemonic | Effect | Flags | Routed to |
+|--------|----------|--------|-------|-----------|
+| 0x00 | HALT | Stop execution | – | control unit |
+| 0x01 | LOAD x | A = M[x] | – | SPOTIFY_RAM read |
+| 0x02 | LOADI x | A = x | – | control unit (copy) |
+| 0x03 | STORE x | M[x] = A | – | SPOTIFY_RAM write |
+| 0x0F | NOP | No operation (consumes 1 Wikipedia clock cycle) | – | – |
+| 0x10 | ADD x | A = MapsALU_ADD(A, M[x]) | Z, C | MAPS_ALU |
+| 0x11 | ADDI x | A = MapsALU_ADD(A, x) | Z, C | MAPS_ALU |
+| 0x12 | SUB x | A = MapsALU_SUB(A, M[x]) | Z, C = borrow | MAPS_ALU |
+| 0x13 | SUBI x | A = MapsALU_SUB(A, x) | Z, C = borrow | MAPS_ALU |
+| 0x20 | JMP x | PC = x | – | control unit |
+| 0x21 | JZ x | If Z: PC = x | – | control unit |
+| 0x22 | JNZ x | If not Z: PC = x | – | control unit |
+| 0x23 | JC x | If C: PC = x | – | control unit |
+| 0x30 | IN | A = next input byte (waits in SYNC) | – | TWITCH_IN |
+| 0x31 | OUT | Send A to the output | – | STRAVA_GPU |
 
-| Opcode | Mnemonic | Operands | Operation |
-|--------|----------|----------|-----------|
-| 0x0 | NOP | — | No operation (consumes 1 Wikipedia clock cycle) |
-| 0x1 | LDI | Rd, imm8 | Load 8-bit immediate value into register Rd |
-| 0x2 | LD | Rd, addr8 | Load byte from RAM/MMIO address addr8 into Rd |
-| 0x3 | ST | Rs, addr8 | Store byte from register Rs into RAM/MMIO address addr8 |
-| 0x4 | LDP | Rd, Rs | Indirect Load: Rd = RAM[Rs] (enables arrays, pointers, and stack pop) |
-| 0x5 | STP | Rd, Rs | Indirect Store: RAM[Rd] = Rs (enables arrays, pointers, and stack push) |
-| 0x6 | ADD | Rd, Rs | Rd = MapsALU_ADD(Rd, Rs); updates Z and C flags |
-| 0x7 | SUB | Rd, Rs | Rd = MapsALU_SUB(Rd, Rs); updates Z and N flags |
-| 0x8 | CMP | Rd, Rs | Computes MapsALU_SUB(Rd, Rs) and sets Z and N flags without modifying Rd |
-| 0x9 | JMP | addr8 | Unconditional jump: PC = addr8 |
-| 0xA | JZ | addr8 | Branch if Zero flag (Z == 1): PC = addr8 |
-| 0xB | JN | addr8 | Branch if Negative/Less-Than flag (N == 1): PC = addr8 |
-| 0xC | IN | Rd | Read latched 8-bit value from Barcode MMIO (0x20) into Rd |
-| 0xD | OUT | Rs | Write Rs to Strava GPU MMIO (0x21) |
-| 0xE | DSK | mode, Rs | Read/write byte Rs to Lichess Hard Drive sector |
-| 0xF | HLT | — | Halt execution until reset |
+- **Flags:** only ALU instructions change `Z` and `C`. `LOAD` and `IN` leave them unchanged, so to test a loaded value, use `SUBI 0` first.
+- **Flag mapping from the Maps ALU:**
+  - `ADD`/`ADDI`: copy the ALU's `Z` and `C` as they are.
+  - `SUB`/`SUBI`: the ALU reports A < B in `N`. The control unit stores that bit as the ISA's `C` (borrow). This is a flag copy, not arithmetic.
+- **Illegal opcodes:** any other opcode is an illegal instruction and halts the machine with an error. The ALU's `CMP` is not used by v0.1.
 
 ## 2. General-Purpose RAM Design (Spotify Web API)
 
@@ -88,18 +100,18 @@ Every 8-bit byte at memory address `addr` occupies two adjacent playlist slots:
 - High Nibble (bits 7–4): Playlist index `2 * addr`
 - Low Nibble (bits 3–0): Playlist index `2 * addr + 1`
 
-A 32-byte RAM bank (0x00–0x1F) is a 64-track Spotify playlist. Because Spotify returns and accepts up to 100 tracks per single API request, an entire 32-byte (or up to 50-byte) bank fits inside 1 HTTP GET and 1 HTTP PUT with zero pagination overhead.
+A 48-byte memory bank (0x00–0x2F) is a 96-track Spotify playlist (`BANK_SIZE=48`, which matches one Lichess disk sector). Spotify returns and accepts up to 100 tracks in one API request, so a whole bank (up to 50 bytes) fits in 1 HTTP GET and 1 HTTP PUT, with no pagination.
 
 Why not 256 songs (1 track per byte)? A 16-track LUT is fast to curate, human-readable on screen, and lets judges audibly recognize hex nibbles when the RAM playlist is played over speakers.
 
-### Harvard Split (ROM vs. RAM)
+### Memory Layout (Unified by Default)
 
-- **Playlist A (Program ROM):** Stores the program's 16-bit instructions (4 tracks per instruction: `[opcode, dst, hi_imm, lo_imm]`). Read-only during execution.
-- **Playlist B (Main RAM + Zero-Page Registers):** Stores live registers (0x00–0x07) and general-purpose memory (0x08–0x1F).
+- **`MEMORY_LAYOUT=unified` (default):** one playlist holds program, data and registers (§1 memory map). OoS-8 v0.1 is a von Neumann machine, so `LOAD five` reads a `.byte` placed after the code.
+- **`MEMORY_LAYOUT=split`:** instructions go in a separate Program ROM playlist (4 tracks per 2-byte instruction: `[opcode hi, opcode lo, operand hi, operand lo]`), and data and registers stay in the RAM playlist.
 
 ### Memory Access Operations & Spotify API Safeguards
 
-**Init / Reset (MEM_INIT):** `PUT /v1/playlists/{ram_playlist_id}/tracks` with 64 copies of `LUT[0x0]` (zero-fills all 32 bytes in one request).
+**Init / Reset (MEM_INIT):** `PUT /v1/playlists/{ram_playlist_id}/tracks` with 96 copies of `LUT[0x0]` (zero-fills all 48 bytes in one request).
 
 **Random-Access Read (`READ(addr)`):**
 
@@ -113,9 +125,9 @@ Critical Spotify API Trap: Do NOT use `DELETE /v1/playlists/{id}/tracks` by URI 
 
 Safe Atomic Bank-Replace Protocol:
 
-1. `GET /v1/playlists/{ram_playlist_id}/tracks?fields=snapshot_id,items(track(uri))` to fetch the 64-URI array.
+1. `GET /v1/playlists/{ram_playlist_id}/tracks?fields=snapshot_id,items(track(uri))` to fetch the 96-URI array.
 2. Splice `LUT[byte >> 4]` into index `2 * addr` and `LUT[byte & 0x0F]` into index `2 * addr + 1`.
-3. `PUT /v1/playlists/{ram_playlist_id}/tracks` with the updated 64-URI JSON array.
+3. `PUT /v1/playlists/{ram_playlist_id}/tracks` with the updated 96-URI JSON array.
 
 ### Authentic Out-of-Sync Failure Modes
 
@@ -137,7 +149,7 @@ Every data transfer across the PC uses this uniform envelope:
 |-------|------|---------|
 | `cycle_id` | uint32 | Monotonic Wikipedia clock tick number |
 | `bus_type` | string | "CLK" \| "ADDR" \| "DATA" \| "CTRL" \| "IRQ" |
-| `src` | string | Source subsystem ("WIKI_CLK", "N8N_CU", "SPOTIFY_ROM", "SPOTIFY_RAM", "MAPS_ALU", "LICHESS_HDD", "BARCODE_IN", "STRAVA_GPU") |
+| `src` | string | Source subsystem ("WIKI_CLK", "N8N_CU", "SPOTIFY_ROM", "SPOTIFY_RAM", "MAPS_ALU", "LICHESS_HDD", "TWITCH_IN", "BARCODE_IN", "STRAVA_GPU") |
 | `dst` | string | Destination subsystem |
 | `op` | string | Bus command ("READ", "WRITE", "ADD", "SUB", "CMP", "TICK", "RENDER") |
 | `addr` | string | 8-bit hex address ("0x00" – "0xFF") |
@@ -161,10 +173,16 @@ Every data transfer across the PC uses this uniform envelope:
 
 Fetch-Decode-Execute Pipeline (Per Clock Edge):
 
-1. **Fetch:** Read PC from Spotify RAM 0x04; fetch 4 tracks (16-bit instruction) from Spotify ROM at offset = `4 * PC`.
-2. **PC Advance:** Send `(PC, 1)` to Maps ALU ADD and write result back to 0x04 (preserves strict zero-math rule in n8n), or advance Spotify's native playback queue for sequential execution.
-3. **Decode:** Route via n8n Switch node based on the 4-bit opcode (0x0–0xF).
-4. **Execute & Writeback:** Dispatch operands to Maps ALU, Spotify RAM, Lichess Disk, or Strava GPU according to the opcode table.
+1. **Fetch:** read `PC` from Spotify memory (0x2E). `GET /fetch/{pc}` on `memory_spotify` returns the 2-byte instruction `[opcode, operand]`.
+2. **PC Advance:** send `(PC, 2)` to Maps ALU ADD and write the result back to 0x2E. This keeps n8n free of arithmetic. A committed `NEXT_PC` lookup table is the faster fallback.
+3. **Decode:** an n8n Switch node routes on the opcode's high nibble (memory, ALU, jump or I/O), then on the exact opcode.
+4. **Execute & Writeback:**
+   - **ALU:** send `A` and `M[x]` (or `x` for immediates) to `MAPS_ALU`. Write the result to `A` (0x2D) and the flags to `FLAGS` (0x2F), with SUB's `N` stored as `C`, as in §1.
+   - **Jumps:** choose either `x` or the already-advanced `PC`, depending on the flag.
+   - **`IN`:** `READ` from `TWITCH_IN`.
+   - **`OUT`:** `RENDER` on `STRAVA_GPU`.
+   - **`HALT`:** stop accepting clock edges until reset.
+5. **Loading programs:** when the input sends a compiled chat program (§4.5), n8n flashes it with `POST /mem/flash`, which also resets the registers, and starts from `PC = 0`.
 
 ### 4.3 Arithmetic Logic Unit (ALU) — Google Maps (MAPS_ALU)
 
@@ -191,33 +209,59 @@ Number line on the Eyre Highway (1 unit = 1 km, zero P0 at the WA/SA border besi
   - 7/7 smoke cases are correct.
   - SUB/CMP with both operands in the two "Head toward" stretches returns AMBIGUOUS, about 0.1% of pairs.
 - **Backups:** `--replay` serves recorded tapes when the Wi-Fi fails. `--osrm` is labelled "OSRM (not Google)". `--fake` is for dashboard work.
-- **Open question for the ISA owner:** [isa.md](isa.md) signals the SUB borrow in `C`, while this ALU signals A < B in `N` (and C = 0), as the opcode table above says. One of the two documents needs to change.
+- **Flag mapping (resolved):** the ISA keeps SUB's borrow in `C`. The control unit copies this ALU's `N` (A < B) into `C` for SUB/SUBI, as described in §1.
 
-### 4.4 Hard Drive (Persistent Block Storage) — Lichess Bot API
+### 4.4 Hard Drive (Persistent Block Storage) — Lichess Studies API (LICHESS_HDD)
 
-- **Protocol:** HTTPS REST + NDJSON streaming (`https://lichess.org/api/bot/game/...`) using OAuth Bearer tokens for two freshly created BOT accounts (`POST /api/bot/account/upgrade`).
+- **Protocol:** Lichess Studies API over HTTPS. It needs one account and one personal token with `study:read` and `study:write`.
+- **Geometry:**
+  - **Drive:** one private study.
+  - **Sectors:** one chapter (game) per sector. A study has up to 64 chapters, so the drive has at most 63 sectors.
+  - **Calls:**
+    - Write a sector in place: `POST /api/study/{id}/{chapter}/moves`.
+    - Read the whole drive in one request: `GET /api/study/{id}.pgn`.
+- **Encoding:**
+  - At each position, list the legal moves that don't end the game (no checkmate, stalemate, threefold repetition, 50-move rule or insufficient material), sorted by UCI.
+  - With `n` safe moves, a move carries `floor(log2 n)` bits. The measured average is 3.3–3.8 bits per half-move.
+- **Sector record:** `seq(2) | length(1) | next(1) | checksum(1) | payload(≤48)`. One sector holds one Spotify memory bank, and `next` chains sectors into files.
+- **Limits (measured):**
+  - Lichess silently cuts a chapter off at 600 half-moves, and the checksum catches the damage.
+  - Capacity is about 3 KB per study (63 × 48 bytes).
+  - At most 1 request per second, with a 60 s back-off on HTTP 429.
+- **Sync behaviour:**
+  - **SYNC:** a write increments the sector's `seq`, then re-reads until Lichess serves that `seq` (the read-after-write barrier). Stale reads are counted.
+  - **ASYNC:** the write returns immediately into a store buffer, and a later barrier waits for it.
+- **Role in v0.1:** the boot and save device.
+  - **Boot:** read a sector and flash it into Spotify memory.
+  - **Save:** write the memory bank to a sector.
+  - No instructions access the disk yet. v0.2 may add `DLOAD`/`DSTORE`.
+- **Implementation:** `chessdisk/`, tested live. It still needs moving to `components/disk_lichess` behind an HTTP service on port 8004.
 
-Bit Encoding (4 Bits per Half-Move / 1 Byte per Full Move):
+### 4.5 Input Controller — Twitch Live Chat (TWITCH_IN)
 
-- Generate all legal moves in deterministic lexicographical UCI order.
-- **Safety Filter:** Remove any move resulting in checkmate, stalemate, or threefold repetition so arbitrary data never accidentally kills the disk.
-- Encode each 4-bit nibble (0x0–0xF) as the move at index `nibble` in the filtered legal-move list (if fewer than 16 safe moves exist, emit escape index 0 and allocate a new continuation game).
-
-Storage Geometry:
-
-- 1 Lichess Game = 1 Disk Sector (holds ~32–40 bytes across 32–40 full moves).
-- Append-only write (`POST /api/bot/game/{gameId}/move/{uci}`); reading replays the game's move stream (`GET /api/bot/game/stream/{gameId}`) to recover stored bytes. Resignation = EOF.
-
-### 4.5 Input Controller — Webcam Barcode Scanner
-
-- **Protocol:** Local browser (html5-qrcode) or Python (pyzbar) sending decoded payloads via HTTP `POST /irq/input` to n8n.
-
-Bit Mapping:
-
-- Standard retail EAN-13/UPC-A barcodes (snacks/drinks at the table) map their trailing digits (`digits % 256` or direct 2-digit BCD) to an 8-bit data byte.
-- Custom printed Code-128 barcodes encode raw hex bytes (0x00–0xFF) directly for deterministic program input.
-
-**Signaling:** Latches the 8-bit value into MMIO register 0x20 and sets the IRQ bit (bit 3) in FLAGS (0x06) until cleared by an IN instruction.
+- **Protocol:**
+  - Twitch IRC over TLS (`irc.chat.twitch.tv:6697`), with an anonymous read-only login (`justinfanNNNNN`) and the `twitch.tv/tags` capability.
+  - No account, key or daily quota is needed. Viewers need a Twitch account to type.
+- **What viewers type:**
+  - **Maths** such as `1+1` or `what's 7 + 2 - 4?` is compiled into a program: `LOADI 7, ADDI 2, SUBI 4, OUT, HALT`. This is translation, not calculation: the CPU and the Maps ALU work out the answer. Numbers are 0–255, only `+` and `-` are supported, and a job has at most 8 terms, so it fits in one memory bank.
+  - **`!in N`** queues the byte N for the `IN` instruction.
+  - **`!run`, `!pause`, `!step`, `!reset`, `!skip`** are control commands, accepted only from the broadcaster and moderators.
+- **Signalling:**
+  - Jobs, input bytes and controls are kept in bounded queues.
+  - `IN` in SYNC waits for a fresh byte. In ASYNC it returns the last latched value at once and flags it as stale if it was already read.
+  - Every arrival is pushed to n8n as an IRQ (`POST /irq/input`).
+- **Out-of-sync handling:**
+  - Messages seen twice after a reconnect are dropped.
+  - Chat from before start-up is skipped. There's a 5 s allowance for the gap between Twitch's clock and ours.
+  - Each message's lateness is logged.
+  - Each viewer has a cooldown.
+  - Full queues refuse new items rather than growing.
+- **Status:**
+  - The `chatinput/` library is tested live. Messages reach the program in under 1 s, and jobs run from the Lichess drive.
+  - The HTTP service on port 8005, `--record`/`--replay` and the move to `components/input_twitch` are still to do.
+- **Alternatives:**
+  - **YouTube live chat:** gRPC `streamList`, in `chatinput/youtube.py`. It costs 5 quota units per connection out of 10,000 a day.
+  - **Webcam barcode scanner:** Code-128 or EAN codes, decoded with pyzbar or OpenCV, with the same queue and IRQ behaviour.
 
 ### 4.6 Output GPU & Verification — Strava API + Small ML Readout
 
