@@ -4,7 +4,9 @@ Uses the public OSRM server (router.project-osrm.org). Build-time only; never ru
 Usage: python scripts/build_number_line.py
 """
 
+import bisect
 import json
+import math
 import tomllib
 from pathlib import Path
 
@@ -15,7 +17,7 @@ truststore.inject_into_ssl()
 
 ROOT = Path(__file__).resolve().parents[1]
 OSRM = "https://router.project-osrm.org"
-# Far anchors beyond 255 km each way; only the first 255 units must be on the Eyre Highway.
+# Far anchors beyond 255 km each way; only the number-line span must be on the Eyre Highway.
 WEST_ANCHOR = (-32.0389, 126.0956)  # Cocklebiddy
 EAST_ANCHOR = (-31.4777, 131.8350)  # Yalata
 ROAD = "Eyre Highway"
@@ -34,39 +36,55 @@ def lnglat(p: tuple[float, float]) -> str:
     return f"{p[1]},{p[0]}"
 
 
-def walk(client: httpx.Client, p0: tuple[float, float], anchor, unit_m: float, n: int) -> list:
-    """Return n points at k·unit_m along the OSRM route from p0 towards anchor (k = 0..n-1)."""
+def through_route(client: httpx.Client) -> tuple[list, list[float], list]:
+    """One continuous OSRM route west anchor -> east anchor: coords [lng, lat], cumulative m, steps."""
     body = osrm(
         client,
-        f"/route/v1/driving/{lnglat(p0)};{lnglat(anchor)}",
+        f"/route/v1/driving/{lnglat(WEST_ANCHOR)};{lnglat(EAST_ANCHOR)}",
         overview="full",
         geometries="geojson",
         annotations="distance",
         steps="true",
     )
     route = body["routes"][0]
-    names, start = set(), 0.0
-    for s in route["legs"][0]["steps"]:
-        if start <= (n - 1) * unit_m and s["distance"] > 0:
-            names.add(s["name"])
-        start += s["distance"]
-    if names != {ROAD}:
-        raise RuntimeError(f"route towards {anchor} leaves the {ROAD}: {sorted(names)}")
-    coords = route["geometry"]["coordinates"]  # [lng, lat]
-    seg = route["legs"][0]["annotation"]["distance"]
-    if route["distance"] < (n - 1) * unit_m:
-        raise RuntimeError(f"route towards {anchor} is only {route['distance']:.0f} m")
-    out, done = [], 0.0
-    i = 0
-    for k in range(n):
-        target = k * unit_m
-        while done + seg[i] < target:
-            done += seg[i]
-            i += 1
-        t = (target - done) / seg[i] if seg[i] else 0.0
+    cum = [0.0]
+    for d in route["legs"][0]["annotation"]["distance"]:
+        cum.append(cum[-1] + d)
+    return route["geometry"]["coordinates"], cum, route["legs"][0]["steps"]
+
+
+def project(coords: list, cum: list[float], p: tuple[float, float]) -> float:
+    """Distance along the route of the point nearest to p (local planar approximation)."""
+    kx = math.cos(math.radians(p[0]))
+    best = (math.inf, 0.0)
+    for i in range(len(coords) - 1):
         (x0, y0), (x1, y1) = coords[i], coords[i + 1]
-        out.append([round(y0 + t * (y1 - y0), 6), round(x0 + t * (x1 - x0), 6)])
-    return out
+        dx, dy = (x1 - x0) * kx, y1 - y0
+        px, py = (p[1] - x0) * kx, p[0] - y0
+        t = max(0.0, min(1.0, (px * dx + py * dy) / (dx * dx + dy * dy))) if dx or dy else 0.0
+        d2 = (px - t * dx) ** 2 + (py - t * dy) ** 2
+        if d2 < best[0]:
+            best = (d2, cum[i] + t * (cum[i + 1] - cum[i]))
+    return best[1]
+
+
+def point_at(coords: list, cum: list[float], s: float) -> list[float]:
+    i = bisect.bisect_right(cum, s) - 1
+    if not 0 <= i < len(coords) - 1:
+        raise RuntimeError(f"{s:.0f} m is off the route (0..{cum[-1]:.0f})")
+    t = (s - cum[i]) / (cum[i + 1] - cum[i]) if cum[i + 1] > cum[i] else 0.0
+    (x0, y0), (x1, y1) = coords[i], coords[i + 1]
+    return [round(y0 + t * (y1 - y0), 6), round(x0 + t * (x1 - x0), 6)]
+
+
+def check_names(steps: list, lo: float, hi: float) -> None:
+    names, start = set(), 0.0
+    for st in steps:
+        if st["distance"] > 0 and start < hi and start + st["distance"] > lo:
+            names.add(st["name"])
+        start += st["distance"]
+    if names != {ROAD}:
+        raise RuntimeError(f"number line span leaves the {ROAD}: {sorted(names)}")
 
 
 def on_road(client: httpx.Client, p: list[float]) -> bool:
@@ -84,8 +102,14 @@ def main() -> None:
         if snap["name"] != ROAD:
             raise RuntimeError(f"P0 snapped to {snap['name']!r}, not {ROAD}")
         p0 = (snap["location"][1], snap["location"][0])
-        west = walk(client, p0, WEST_ANCHOR, unit_m, n)
-        east = walk(client, p0, EAST_ANCHOR, unit_m, n)
+        coords, cum, steps = through_route(client)
+        s0 = project(coords, cum, p0)
+        span = (n - 1) * unit_m
+        check_names(steps, s0 - span, s0 + span)
+        p0 = tuple(point_at(coords, cum, s0))
+        # Route runs west -> east, so W[k] is behind s0 and E[k] ahead of it.
+        west = [point_at(coords, cum, s0 - k * unit_m) for k in range(n)]
+        east = [point_at(coords, cum, s0 + k * unit_m) for k in range(n)]
         for label, p in (("W[255]", west[-1]), ("E[255]", east[-1])):
             if not on_road(client, p):
                 raise RuntimeError(f"{label} {p} is not on the {ROAD}")
@@ -100,7 +124,7 @@ def main() -> None:
         "p0_name": "Border Village",
         "unit_m": unit_m,
         "time_zones": {"W": "Australia/Eucla", "E": "Australia/Adelaide"},
-        "source": "OSRM router.project-osrm.org driving route, linear interpolation",
+        "source": "OSRM router.project-osrm.org, one west->east route, linear interpolation",
         "W": west,
         "E": east,
     }
