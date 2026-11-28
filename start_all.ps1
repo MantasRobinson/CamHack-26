@@ -1,6 +1,7 @@
 param(
     [switch]$Mock,
     [string]$TwitchChannel = "",
+    [string]$GpuFpga = "",          # Basys 3 serial port, e.g. COM5; omit for the GPU emulator
     [switch]$NoBrowser
 )
 
@@ -51,6 +52,12 @@ try {
     if ($Mock) { $outArgs += "--dry-run" }
     $procs += Start-Process -FilePath $Python -ArgumentList $outArgs -WorkingDirectory $RepoRoot -NoNewWindow -PassThru
 
+    # GPU: Google Sheets VRAM (GPU_SHEETS_ID + GPU_SHEETS_CREDENTIALS, else an in-memory sheet)
+    $gpuArgs = @("components\gpu_sheets\run.py", "--port", "8007")
+    if ($Mock) { $gpuArgs += @("--sheet", '""') }
+    if ($GpuFpga) { $gpuArgs += @("--fpga", $GpuFpga) }
+    $procs += Start-Process -FilePath $Python -ArgumentList $gpuArgs -WorkingDirectory $RepoRoot -NoNewWindow -PassThru
+
     $cuArgs = @("-m", "control_calendar", "serve", "--clock", "wikipedia", "--port", "8000")
     if ($Mock) { $cuArgs += "--fake-calendar" }
     $procs += Start-Process -FilePath $Python -ArgumentList $cuArgs -WorkingDirectory $RepoRoot -NoNewWindow -PassThru
@@ -67,8 +74,9 @@ try {
     Write-Host "  LICHESS_HDD            : http://127.0.0.1:8004/health" -ForegroundColor Cyan
     Write-Host "  TWITCH_IN              : http://127.0.0.1:8005/health" -ForegroundColor Cyan
     Write-Host "  STRAVA_GPU (Preview)   : http://127.0.0.1:8006/preview" -ForegroundColor Cyan
+    Write-Host "  GPU_SHEETS (Viewer)    : http://127.0.0.1:8007/" -ForegroundColor Cyan
     Write-Host ""
-    Write-Host "Press Ctrl+C to stop all 7 services." -ForegroundColor Yellow
+    Write-Host "Press Ctrl+C to stop all 8 services." -ForegroundColor Yellow
 
     while ($true) {
         Start-Sleep -Seconds 1

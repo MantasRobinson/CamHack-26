@@ -11,6 +11,7 @@ import socket
 import sys
 import threading
 import time
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import httpx
@@ -20,7 +21,8 @@ import uvicorn
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MEM_DIR = REPO_ROOT / "components" / "memory_spotify"
 CU_DIR = REPO_ROOT / "components" / "control_calendar"
-for _p in (str(MEM_DIR), str(CU_DIR)):
+GPU_SRC = REPO_ROOT / "components" / "gpu_sheets" / "src"
+for _p in (str(MEM_DIR), str(CU_DIR), str(GPU_SRC)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
@@ -34,6 +36,9 @@ from control_calendar.calendar_rom import CalendarROM, FakeCalendar  # noqa: E40
 from control_calendar.sequencer import Machine  # noqa: E402
 from control_calendar.server import Hub as CuHub, create_app as create_cu_app  # noqa: E402
 from control_calendar.setup import setup_calendars  # noqa: E402
+from gpu_sheets.gpu import OPS as GPU_OPS, GpuEmulator  # noqa: E402
+from gpu_sheets.service import GpuService, make_handler as make_gpu_handler  # noqa: E402
+from gpu_sheets.sheets import MemorySheet  # noqa: E402
 from output_strava import DryRunStravaClient, OutputStravaService, create_server as create_out_server  # noqa: E402
 from spotify_mem import ServiceConfig as MemConfig, create_app as create_mem_app  # noqa: E402
 from tools.assemble import assemble as assemble_v1  # noqa: E402
@@ -119,7 +124,16 @@ def oos8_stack():
     )
     out_thread.start()
 
-    # 6. GCAL_CU (fake calendar, ZERO --mock flags: all 5 adapters talk over HTTP)
+    # 6. GPU_SHEETS (emulator + in-memory sheet): VRAM 0x80..0xFF
+    gpu_service = GpuService(MemorySheet(), GpuEmulator(), poll_s=0.01, log=lambda *_: None)
+    gpu_service.start()
+    gpu_http = ThreadingHTTPServer(("127.0.0.1", 0), make_gpu_handler(gpu_service))
+    gpu_http.daemon_threads = True
+    gpu_url = f"http://127.0.0.1:{gpu_http.server_address[1]}"
+    gpu_thread = threading.Thread(target=gpu_http.serve_forever, daemon=True)
+    gpu_thread.start()
+
+    # 7. GCAL_CU (fake calendar, ZERO --mock flags: all 6 adapters talk over HTTP)
     cal = FakeCalendar()
     ids = setup_calendars(cal, log=lambda *_: None)
     subs = build_adapters(
@@ -129,6 +143,7 @@ def oos8_stack():
             "disk": disk_url,
             "input": in_url,
             "output": out_url,
+            "vram": gpu_url,
         },
         mock=set(),
     )
@@ -144,7 +159,7 @@ def oos8_stack():
     cu_srv = _UvicornRunner(create_cu_app(cu_machine, cu_hub), "cu")
     cu_url = cu_srv.start()
 
-    # 7. WIKI_CLK (ClockHub + WebhookDispatcher -> CU /tick)
+    # 8. WIKI_CLK (ClockHub + WebhookDispatcher -> CU /tick)
     dispatcher = WebhookDispatcher(url=f"{cu_url}/tick", trigger="rising", timeout=10.0)
     clk_hub = ClockHub(WikiClock(), mode="demo", dispatcher=dispatcher)
     clk_stop = threading.Event()
@@ -162,6 +177,7 @@ def oos8_stack():
             "disk": disk_url,
             "input": in_url,
             "output": out_url,
+            "gpu": gpu_url,
             "cu": cu_url,
             "clock": clk_url,
             "cu_machine": cu_machine,
@@ -174,6 +190,9 @@ def oos8_stack():
         clk_http.server_close()
         clk_thread.join(timeout=5.0)
         cu_srv.stop()
+        gpu_http.shutdown()
+        gpu_http.server_close()
+        gpu_thread.join(timeout=5.0)
         out_http.shutdown()
         out_http.server_close()
         out_thread.join(timeout=5.0)
@@ -184,7 +203,7 @@ def oos8_stack():
 
 
 def test_e2e_health_and_fib_short_over_real_http(oos8_stack):
-    for key in ("alu", "memory", "disk", "input", "output", "cu", "clock"):
+    for key in ("alu", "memory", "disk", "input", "output", "gpu", "cu", "clock"):
         r = httpx.get(f"{oos8_stack[key]}/health", timeout=5.0)
         assert r.status_code == 200, f"{key} /health returned {r.status_code}: {r.text}"
 
@@ -195,6 +214,7 @@ def test_e2e_health_and_fib_short_over_real_http(oos8_stack):
         "disk": "live",
         "input": "live",
         "output": "live",
+        "vram": "live",
     }
 
     cu_url = oos8_stack["cu"]
@@ -299,3 +319,39 @@ def test_e2e_memory_bulk_ram_and_async_input_stale(oos8_stack):
     body = async_read.json()
     assert body["data"] == "0x2A"
     assert body["stale"] is True
+
+
+@pytest.mark.skipif("TILE" not in GPU_OPS, reason="needs the gpu_sheets tile map (feat/GPU)")
+def test_e2e_snake_eats_over_real_http(oos8_stack):
+    """snake.asm (44 instructions, over the old 48-byte ROM limit) on live HTTP: Spotify mock ROM
+    and RAM, Maps fake ALU, Lichess fake disk (the food list), Twitch fake latch, Strava dry run
+    (the score) and the GPU's tile map. The Twitch latch is a keypress (each IN takes one byte),
+    so one heading is pushed per move: four moves right, the fourth onto the food at 0xA9."""
+    from control_calendar.programs import load_words
+    from tools import snake_seed
+
+    cu_url, in_url, gpu_url = oos8_stack["cu"], oos8_stack["input"], oos8_stack["gpu"]
+    cu_machine: Machine = oos8_stack["cu_machine"]
+    snake_seed.seed_live(gpu_url, oos8_stack["disk"], log=lambda *_: None)
+    words = load_words("snake")
+    assert len(words) > 24
+    r = httpx.post(f"{oos8_stack['memory']}/rom/load", json={"words": words}, timeout=5.0)
+    assert r.status_code == 200, r.text
+    assert httpx.post(f"{cu_url}/control", json={"action": "reset"}, timeout=5.0).status_code == 200
+    for _ in range(4):
+        assert httpx.post(f"{in_url}/fake/push", json={"byte": "0x01"}, timeout=5.0).status_code == 200
+
+    def tiles():
+        return httpx.get(f"{gpu_url}/api/state", timeout=5.0).json()["tiles"]
+
+    for _ in range(300):
+        if tiles()[0xC7 - 0x80] == 3:                     # the next food, from disk sector 1
+            break
+        assert httpx.post(f"{cu_url}/control", json={"action": "step"}, timeout=5.0).status_code == 200
+        assert cu_machine.wait_idle(timeout_s=30.0)
+        assert cu_machine.state != "paused", "the CU faulted"
+    st = httpx.get(f"{cu_url}/state", timeout=5.0).json()
+    assert st["ram"][0x08] == "0xA9" and st["ram"][0x09] == "0xA6"   # 4 long: it grew
+    assert st["ram"][0x0B] == "0x01" and st["outputs"] == ["0x01"]
+    t = tiles()
+    assert [t[a - 0x80] for a in (0xA6, 0xA7, 0xA8, 0xA9, 0xC7)] == [0x01, 0x01, 0x01, 0x02, 0x03]
