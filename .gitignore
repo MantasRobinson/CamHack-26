@@ -12,3 +12,6 @@ node_modules/
 .pytest_cache/
 .ruff_cache/
 **/.profiles/
+*.zip
+rom.json
+.spotify_quota.json
