@@ -18,7 +18,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .compiler import Job, compile_job
 from .parser import Control, Expression, InputByte, Rejected, parse
@@ -63,15 +63,21 @@ class InputFIFO:
 class ChatInput:
     def __init__(self, source=None, *, max_jobs: int = 20, cooldown: float = 5.0,
                  control_from: str = "owner", style: str = "immediate",
-                 skip_backlog: bool = True, log=print, clock=time.monotonic):
-        """control_from: "owner" (owner + moderators) or "anyone"."""
+                 skip_backlog: bool = True, backlog_grace: float = 5.0, log=print,
+                 clock=time.monotonic):
+        """control_from: "owner" (owner + moderators) or "anyone".
+
+        backlog_grace: messages up to this many seconds older than our start time
+        still count, because the chat server's clock and ours never agree exactly.
+        """
         self.source = source
         self.cooldown = cooldown
         self.control_from = control_from
         self.style = style
         self.log = log
         self.clock = clock
-        self.started_at = datetime.now(timezone.utc) if skip_backlog else None
+        self.started_at = (datetime.now(timezone.utc) - timedelta(seconds=backlog_grace)
+                           if skip_backlog else None)
         self.jobs: queue.Queue[Job] = queue.Queue(max_jobs)
         self.controls: queue.Queue[str] = queue.Queue()
         self.input_device = InputFIFO()

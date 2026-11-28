@@ -15,7 +15,7 @@ None of these apps were designed to agree with each other on time or state. Each
 It fits the theme on three levels:
 
 - The parts are out of sync with each other. Every part runs on a different app with a different speed and delay, much like separate clock domains in a real chip.
-- Some parts only work because they're out of sync. The RAM is delay-line memory: data exists only while Slack messages are waiting to be delivered. The clock speeds up and slows down with global Wikipedia activity.
+- Some parts only work because they're out of sync. The clock speeds up and slows down with global Wikipedia activity. Memory has to work around Spotify's CDN serving old playlists, and the hard drive works around Lichess serving old games.
 - We solve the same desync problems real CPU designers face, including stale reads, race conditions, cache coherence and clock skew, using absurd materials.
 
 | Part | App |
@@ -24,58 +24,41 @@ It fits the theme on three levels:
 | Memory | Spotify |
 | ALU | Google Maps |
 | Output | Strava |
-| Input | YouTube livestream or barcode |
-| Control Unit | n8n |
+| Input | Twitch livestream chat (YouTube chat or barcode as alternatives) |
+| Control Unit | Google Calendar |
 | Clock | Wikipedia |
 
 # System Architecture Specification (OoS-8)
 
 ## 1. Machine Overview & Word Geometry
 
-- **Architecture Name:** OoS-8 (8-Bit Out-of-Sync General-Purpose Computer)
-- **Data Word Size:** 8 bits (0x00 to 0xFF, unsigned 0–255)
-- **Address Bus Width:** 8 bits (0x00 to 0xFF, 256 addressable locations; default active RAM bank is 32 bytes for single-request Spotify API efficiency)
-- **Instruction Format:** Fixed-width 16-bit instructions (2 bytes per instruction, stored in a dedicated Program ROM Spotify playlist)
-  - Byte 0: `[4-bit OPCODE][4-bit DST_REG]`
-  - Byte 1: `[8-bit SRC_ADDR / IMMEDIATE]`
-- **Core Architectural Rule:** Glue code (n8n + thin protocol adapters) only performs format transcoding and API routing. It performs zero arithmetic, zero persistent state storage, and zero internal clock generation.
+- **Architecture:** OoS-8 ISA v1, an 8-bit register machine. The full reference is [isa.md](isa.md), which is the single source of truth.
+- **Data word:** 8 bits, unsigned 0–255, hex strings `"0x00"`..`"0xFF"` on the bus. Arithmetic wraps mod 256 (inside the Maps ALU).
+- **Registers:** R0..R3, PC, SP and FLAGS live in RAM (0x00..0x06), so glue code keeps no machine state.
+- **Instruction format:** fixed 16-bit instructions. Byte 0 = `[opcode:4][r:4]`, byte 1 = immediate, address, second register or mode. PC counts instructions and advances by 1 after every non-jump instruction, through the Calendar PC incrementer (§4.2).
+- **Harvard memory:** instructions are fetched by PC from the Spotify ROM playlist (instruction k at tracks 4k..4k+3); data lives in the 32-byte Spotify RAM.
+- **Core architectural rule:** glue code (the Calendar control unit plus thin protocol adapters) only does format transcoding and API routing, through fixed lookup tables. It does no arithmetic on data values, stores no machine state and generates no internal clock. Arithmetic is allowed only on timing telemetry.
 
 ### Memory Map (8-Bit Address Space)
 
-| Address Range | Size | Mapped Hardware / Platform | Access | Purpose |
-|---------------|------|----------------------------|--------|---------|
-| 0x00 – 0x03 | 4 bytes | Spotify RAM Playlist (Zero-Page) | R/W | General-Purpose Registers R0, R1, R2, R3 |
-| 0x04 | 1 byte | Spotify RAM Playlist (Zero-Page) | R/W | Program Counter (PC) |
-| 0x05 | 1 byte | Spotify RAM Playlist (Zero-Page) | R/W | Stack Pointer (SP, grows downward from 0x1F) |
-| 0x06 | 1 byte | Spotify RAM Playlist (Zero-Page) | R/W | Status Flags Register (bit 0 = Z, bit 1 = N/Borrow, bit 2 = C/Overflow, bit 3 = IRQ) |
-| 0x07 | 1 byte | Spotify RAM Playlist (Zero-Page) | R/W | Scratch / Accumulator (ACC) |
-| 0x08 – 0x1F | 24 bytes | Spotify RAM Playlist (Main Bank) | R/W | General-Purpose Random-Access Memory (variables, arrays, call stack) |
-| 0x20 | 1 byte | Barcode Scanner (MMIO) | R | Input Data Register (latched 8-bit value from scanned barcode) |
-| 0x21 | 1 byte | Strava + ML GPU (MMIO) | W | Output Port (writing a byte dispatches a GPX render + ML classification) |
-| 0x22 – 0x23 | 2 bytes | Lichess Hard Drive Controller (MMIO) | R/W | 0x22 = Disk Sector/Game ID, 0x23 = Disk Data Byte |
+| Address | Name | Backing | Access |
+|---------|------|---------|--------|
+| 0x00 – 0x03 | R0..R3 | Spotify RAM | R/W |
+| 0x04 | PC (instruction index) | Spotify RAM | R/W |
+| 0x05 | SP (reserved) | Spotify RAM | R/W |
+| 0x06 | FLAGS: bit0 Z, bit1 N, bit2 C, bit3 IRQ | Spotify RAM | R/W |
+| 0x07 | scratch | Spotify RAM | R/W |
+| 0x08 – 0x1F | general RAM | Spotify RAM | R/W |
+| 0x20 | input latch | input device (MMIO) | R |
+| 0x21 | output port | Strava (MMIO) | W |
+| 0x22 | disk sector | Lichess (MMIO) | R/W |
+| 0x23 | disk data | Lichess (MMIO) | R/W |
 
-### General-Purpose Instruction Set (ISA)
+### Instruction Set
 
-Because ADD, SUB, CMP, conditional jumps, and indirect/direct RAM access are all supported, the machine is Turing-complete and can execute any general-purpose 8-bit program (not just Fibonacci).
-
-| Opcode | Mnemonic | Operands | Operation |
-|--------|----------|----------|-----------|
-| 0x0 | NOP | — | No operation (consumes 1 Wikipedia clock cycle) |
-| 0x1 | LDI | Rd, imm8 | Load 8-bit immediate value into register Rd |
-| 0x2 | LD | Rd, addr8 | Load byte from RAM/MMIO address addr8 into Rd |
-| 0x3 | ST | Rs, addr8 | Store byte from register Rs into RAM/MMIO address addr8 |
-| 0x4 | LDP | Rd, Rs | Indirect Load: Rd = RAM[Rs] (enables arrays, pointers, and stack pop) |
-| 0x5 | STP | Rd, Rs | Indirect Store: RAM[Rd] = Rs (enables arrays, pointers, and stack push) |
-| 0x6 | ADD | Rd, Rs | Rd = MapsALU_ADD(Rd, Rs); updates Z and C flags |
-| 0x7 | SUB | Rd, Rs | Rd = MapsALU_SUB(Rd, Rs); updates Z and N flags |
-| 0x8 | CMP | Rd, Rs | Computes MapsALU_SUB(Rd, Rs) and sets Z and N flags without modifying Rd |
-| 0x9 | JMP | addr8 | Unconditional jump: PC = addr8 |
-| 0xA | JZ | addr8 | Branch if Zero flag (Z == 1): PC = addr8 |
-| 0xB | JN | addr8 | Branch if Negative/Less-Than flag (N == 1): PC = addr8 |
-| 0xC | IN | Rd | Read latched 8-bit value from Barcode MMIO (0x20) into Rd |
-| 0xD | OUT | Rs | Write Rs to Strava GPU MMIO (0x21) |
-| 0xE | DSK | mode, Rs | Read/write byte Rs to Lichess Hard Drive sector |
-| 0xF | HLT | — | Halt execution until reset |
+16 opcodes (`NOP LDI LD ST LDP STP ADD SUB CMP JMP JZ JN IN OUT DSK HLT`); see [isa.md](isa.md).
+ADD, SUB and CMP go to the Maps ALU, which reports Z, N and C directly: **N is the borrow /
+less-than flag and C is the ADD carry only**, so the control unit copies the ALU's flags unchanged.
 
 ## 2. General-Purpose RAM Design (Spotify Web API)
 
@@ -88,18 +71,18 @@ Every 8-bit byte at memory address `addr` occupies two adjacent playlist slots:
 - High Nibble (bits 7–4): Playlist index `2 * addr`
 - Low Nibble (bits 3–0): Playlist index `2 * addr + 1`
 
-A 32-byte RAM bank (0x00–0x1F) is a 64-track Spotify playlist. Because Spotify returns and accepts up to 100 tracks per single API request, an entire 32-byte (or up to 50-byte) bank fits inside 1 HTTP GET and 1 HTTP PUT with zero pagination overhead.
+A 48-byte memory bank (0x00–0x2F) is a 96-track Spotify playlist (`BANK_SIZE=48`, which matches one Lichess disk sector). Spotify returns and accepts up to 100 tracks in one API request, so a whole bank (up to 50 bytes) fits in 1 HTTP GET and 1 HTTP PUT, with no pagination.
 
 Why not 256 songs (1 track per byte)? A 16-track LUT is fast to curate, human-readable on screen, and lets judges audibly recognize hex nibbles when the RAM playlist is played over speakers.
 
-### Harvard Split (ROM vs. RAM)
+### Memory Layout (ROM + RAM)
 
-- **Playlist A (Program ROM):** Stores the program's 16-bit instructions (4 tracks per instruction: `[opcode, dst, hi_imm, lo_imm]`). Read-only during execution.
-- **Playlist B (Main RAM + Zero-Page Registers):** Stores live registers (0x00–0x07) and general-purpose memory (0x08–0x1F).
+- **ROM playlist:** 4 tracks per 2-byte instruction, `[byte0 hi, byte0 lo, byte1 hi, byte1 lo]`; instruction k (the PC value) is at tracks 4k..4k+3.
+- **RAM playlist:** 32 bytes (0x00..0x1F) for registers, PC, FLAGS and data (§1 memory map).
 
 ### Memory Access Operations & Spotify API Safeguards
 
-**Init / Reset (MEM_INIT):** `PUT /v1/playlists/{ram_playlist_id}/tracks` with 64 copies of `LUT[0x0]` (zero-fills all 32 bytes in one request).
+**Init / Reset (MEM_INIT):** `PUT /v1/playlists/{ram_playlist_id}/tracks` with 96 copies of `LUT[0x0]` (zero-fills all 48 bytes in one request).
 
 **Random-Access Read (`READ(addr)`):**
 
@@ -113,9 +96,9 @@ Critical Spotify API Trap: Do NOT use `DELETE /v1/playlists/{id}/tracks` by URI 
 
 Safe Atomic Bank-Replace Protocol:
 
-1. `GET /v1/playlists/{ram_playlist_id}/tracks?fields=snapshot_id,items(track(uri))` to fetch the 64-URI array.
+1. `GET /v1/playlists/{ram_playlist_id}/tracks?fields=snapshot_id,items(track(uri))` to fetch the 96-URI array.
 2. Splice `LUT[byte >> 4]` into index `2 * addr` and `LUT[byte & 0x0F]` into index `2 * addr + 1`.
-3. `PUT /v1/playlists/{ram_playlist_id}/tracks` with the updated 64-URI JSON array.
+3. `PUT /v1/playlists/{ram_playlist_id}/tracks` with the updated 96-URI JSON array.
 
 ### Authentic Out-of-Sync Failure Modes
 
@@ -127,7 +110,7 @@ Safe Atomic Bank-Replace Protocol:
 
 ### System Bus Topology
 
-All subsystems communicate through n8n (Self-Hosted Local) acting as the Control Unit and Bus Arbiter. Every subsystem sits behind a thin, stateless HTTP adapter (Node.js/Python) exposing a uniform REST interface, while every bus transaction is mirrored over a WebSocket telemetry bus (`ws://localhost:8080/telemetry`) to the live Motherboard Visualizer.
+All subsystems communicate through the Google Calendar control unit (`GCAL_CU`, port 8000), which is also the bus arbiter. Every subsystem sits behind a thin, stateless HTTP adapter exposing a uniform REST interface, and every step of every instruction is streamed over the CU's WebSocket (`ws://localhost:8000/ws`) to the live Motherboard Visualizer.
 
 ### Canonical Bus Frame Format (JSON over HTTP/REST & WebSocket)
 
@@ -137,7 +120,7 @@ Every data transfer across the PC uses this uniform envelope:
 |-------|------|---------|
 | `cycle_id` | uint32 | Monotonic Wikipedia clock tick number |
 | `bus_type` | string | "CLK" \| "ADDR" \| "DATA" \| "CTRL" \| "IRQ" |
-| `src` | string | Source subsystem ("WIKI_CLK", "N8N_CU", "SPOTIFY_ROM", "SPOTIFY_RAM", "MAPS_ALU", "LICHESS_HDD", "BARCODE_IN", "STRAVA_GPU") |
+| `src` | string | Source subsystem ("WIKI_CLK", "GCAL_CU", "SPOTIFY_ROM", "SPOTIFY_RAM", "MAPS_ALU", "LICHESS_HDD", "TWITCH_IN", "BARCODE_IN", "STRAVA_GPU") |
 | `dst` | string | Destination subsystem |
 | `op` | string | Bus command ("READ", "WRITE", "ADD", "SUB", "CMP", "TICK", "RENDER") |
 | `addr` | string | 8-bit hex address ("0x00" – "0xFF") |
@@ -152,64 +135,107 @@ Every data transfer across the PC uses this uniform envelope:
 
 - **Protocol:** HTTPS Server-Sent Events (SSE) from `https://stream.wikimedia.org/v2/stream/recentchange` (no OAuth; requires custom User-Agent header).
 - **Clock Divider Filter:** Emit a rising clock edge (`CLK_EDGE`) only when `wiki == "enwiki"`, `type == "edit"`, and `abs(length.new - length.old) >= DIVIDER_BYTES` (default 500 bytes, yielding ~0.2–0.5 Hz variable clock rate).
-- **Output Signal:** HTTP POST webhook into n8n carrying `{ cycle_id, article_title, delta_bytes, period_ms }`.
-- **Sync Control:** In SYNC mode, n8n checks a `CPU_BUSY` lock and drops incoming Wikipedia ticks until the current instruction finishes (clock gating). In ASYNC mode, the lock is bypassed so overlapping Wikipedia bursts spawn simultaneous out-of-sync pipeline cycles.
+- **Output Signal:** HTTP POST webhook to the control unit's `POST /tick` (wikiclock: `--webhook http://localhost:8000/tick --trigger rising`), carrying `{ cycle, title, delta, dt_s, edge }`, mapped to `{ cycle_id, article_title, delta_bytes, period_ms }` (see [interfaces/control_unit.md](interfaces/control_unit.md)).
+- **Sync Control:** In SYNC mode, the control unit checks a busy lock and drops incoming Wikipedia ticks until the current instruction finishes (clock gating). In ASYNC mode, the lock is bypassed so overlapping Wikipedia bursts spawn simultaneous out-of-sync pipeline cycles.
 
-### 4.2 Control Unit — n8n (Self-Hosted Local)
+### 4.2 Control Unit — Google Calendar (GCAL_CU)
 
-- **Protocol:** Local HTTP Webhooks (inbound from Clock & Input IRQ) + HTTP Request nodes (outbound to Subsystem Adapters) + WebSocket emitter (to Visualizer).
+- **Protocol:** Google Calendar API v3 (OAuth desktop flow, scope `calendar`) plus a local FastAPI service on port 8000: `POST /tick` (clock edge), `POST /control`, `GET /health`, `GET /state`, `GET /decoder`, `WS /ws`. Full contract: [interfaces/control_unit.md](interfaces/control_unit.md). Implementation: [components/control_calendar](../components/control_calendar/).
+- **How it decodes:** three calendars in a dedicated account.
+  - **Decoder ROM:** a microcode grid in the week of Mon 2001-01-01 (UTC). Row = opcode (08:00 + 30 min × opcode, from a 16-entry table); column = flags (Mon Z0 N0, Tue Z1 N0, Wed Z0 N1, Thu Z1 N1, from a 4-entry table). Each of the 64 cells is one event whose description is a micro-op program, one per line. Only the JZ and JN rows differ between columns, so a conditional jump is just reading a different day.
+  - **IR:** one event patched onto the cell being decoded, so the Week view shows the selected cell.
+  - **PC incrementer:** calendar "OoS-8 PC" holds one recurring event (`FREQ=DAILY;COUNT=256` from 2001-02-01 09:00 UTC); occurrence k is PC value k through a committed 256-entry table. `PC_INC` asks `events.instances` for the first occurrence after PC's, so Google's recurrence engine does the +1. Why Calendar and not the ALU: real CPUs advance the program counter with a dedicated incrementer inside the control unit rather than the ALU. In OoS-8 that incrementer is Google Calendar's recurrence engine. It also removes about 5 s of Maps latency from every instruction.
+  - **Trace:** one event per executed instruction, from dispatch to retirement, scaled 1 real second = 1 calendar minute on a per-run trace day. Overlapping blocks in ASYNC are real hazards.
 
-Fetch-Decode-Execute Pipeline (Per Clock Edge):
+Fetch-Decode-Execute Pipeline (per accepted clock edge):
 
-1. **Fetch:** Read PC from Spotify RAM 0x04; fetch 4 tracks (16-bit instruction) from Spotify ROM at offset = `4 * PC`.
-2. **PC Advance:** Send `(PC, 1)` to Maps ALU ADD and write result back to 0x04 (preserves strict zero-math rule in n8n), or advance Spotify's native playback queue for sequential execution.
-3. **Decode:** Route via n8n Switch node based on the 4-bit opcode (0x0–0xF).
-4. **Execute & Writeback:** Dispatch operands to Maps ALU, Spotify RAM, Lichess Disk, or Strava GPU according to the opcode table.
+1. Read PC (0x04) and FLAGS (0x06) from Spotify RAM.
+2. **Fetch:** instruction PC from the Spotify ROM; split the two bytes into fields with fixed tables (no shifts or masks).
+3. **Decode:** opcode → row time, (Z, N) → column day; patch the IR event; read that one cell fresh from Calendar (`events.list` on its 30-minute window) and parse its micro-ops. A missing or unparseable cell is `DECODE_FAILED`. The CU never reads `microcode.yaml` at run time.
+4. Insert the trace event.
+5. **Execute:** an interpreter with one handler per micro-op (`MEM_READ`, `MEM_WRITE`, `LOAD_IMM`, `ALU`, `FLAGS_WRITE`, `DEV_READ`, `DEV_WRITE`, `PC_INC`, `PC_LOAD`, `HALT`) runs the cell's lines in order. `PC_INC` is the Calendar recurrence engine; the Maps ALU handles data arithmetic only (ADD, SUB, CMP).
+6. **Retire:** patch the trace event's end and broadcast the new state.
 
-### 4.3 Arithmetic Logic Unit (ALU) — Google Maps Routes API (OSRM Backup)
+- **SYNC (default):** a busy lock; ticks that arrive while busy are dropped and counted (clock gating).
+- **ASYNC:** every tick starts a cycle at once; cycles really race on PC and RAM. Overlapping cycles and two cycles fetching the same PC are reported as hazards, never hidden.
+- **Budget:** per instruction 2 reads (decode, `PC_INC`) and 3 writes (IR patch, trace insert, trace patch); exponential backoff on 403/429.
+- **Loading programs:** `tools/assemble.py` assembles offline; `POST /control {"action": "load"}` writes the words to ROM through the memory subsystem and resets PC to 0x00.
 
-- **Protocol:** HTTPS POST to Google Maps Routes API (`https://routes.googleapis.com/directions/v2:computeRoutes`) or self-hosted/public OSRM (`GET /route/v1/driving/{lon1},{lat1};{lon2},{lat2}?steps=true`).
+### 4.3 Arithmetic Logic Unit (ALU) — Google Maps (MAPS_ALU)
 
-How Zero-Computation General-Purpose Math Works (Bipolar Straight-Road Coordinate Axis):
+- **Protocol:** `POST http://localhost:8002/alu` with the canonical bus frame plus `data_b` (second operand). Full contract: [interfaces/alu.md](interfaces/alu.md). Implementation: [components/alu_maps](../components/alu_maps/).
+- **How it computes:** the ALU drives two headed Google Maps browser windows. Google's own driving distance is the arithmetic; glue code only picks coordinates and indexes fixed decode tables.
 
-- Select a flat, dead-straight, intersection-free highway (e.g., Eyre Highway 90-Mile Straight, Australia).
-- Fix a static origin point `P[0]` at the midpoint and pre-compute two static coordinate lookup tables spaced at exact 100 m intervals (1 unit = 100 m, spanning 0–255 = 25.5 km in each direction):
-  - `W[0..255]`: Points `k * 100 m` West of `P[0]`.
-  - `E[0..255]`: Points `k * 100 m` East of `P[0]`.
-- **ADD(A, B):** Request driving route from `W[A]` to `E[B]`. Because the route passes straight through `P[0]`, the returned distance in hundreds of meters equals `A + B` with zero addition in glue code. Overflow (C flag) triggers if distance exceeds 25,500 m (255 units); result wraps modulo 256.
-- **SUB(A, B) & CMP(A, B):** Request driving route from `E[A]` to `E[B]`.
-  - Magnitude = `round(distance_meters / 100)`.
-  - Sign / Comparison (N and Z flags) comes directly from Google Maps' first turn-by-turn maneuver instruction:
-    - Distance == 0 m -> Z = 1, N = 0 (A == B)
-    - "Head west" (moving back toward origin) -> Z = 0, N = 0 (A > B)
-    - "Head east" (moving further east) -> Z = 0, N = 1 (A < B, borrow/negative)
-- **Timing & Desync Behavior:** Optional "Traffic Mode" substitutes live ETA minutes for distance, causing real-world congestion to introduce non-deterministic arithmetic drift.
+Number line on the Eyre Highway (1 unit = 1 km, zero P0 at the WA/SA border beside Border Village, about 65 m inside WA):
 
-### 4.4 Hard Drive (Persistent Block Storage) — Lichess Bot API
+- `W[0..255]`: points k km west of P0 (UTC+8:45). `E[0..258]`: points k km east (SA time). `S[k] = E[k+3]` are the SUB/CMP points.
+- The points are placed by Google's own distances: OSRM supplies only the road shape, and Google checkpoints every 25 km agree to within 1 m.
+- **ADD(A, B):** driving route `W[A] → E[B]`. Distance = (A + B) km. The result wraps at 256, and C is set when the sum is above 255.
+- **SUB(A, B) / CMP(A, B):** route `S[A] → S[B]`. Distance = |A − B| km. The sign comes from Google's first maneuver: "Head west" means A > B, and "Head east" means A < B, which sets N; the result is the 8-bit two's complement. Zero (Z) is Google's "could not calculate directions" when origin = destination. CMP returns SUB's flags.
+  - SUB avoids P0 because westbound routes cannot stop there: Google loops 12 km through Eucla, west of the WA quarantine checkpoint.
+  - Where Google gives no compass heading ("Head toward Koonalda Rd"), SUB takes the sign from the reverse route.
+- **Reading Google honestly:**
+  - Exact metres come from Google's directions payload and must match the displayed km text, the request's coordinates and a 1 s stable reading.
+  - Routes on other roads, or with any turn (a detour), are rejected.
+  - A reading more than 0.3 unit from a whole number is AMBIGUOUS: retry once, then error. Errors never produce values.
+- **Sync behaviour:**
+  - SYNC: both windows load the route after `about:blank` and must agree, otherwise DESYNC and reload, up to 2 times. About 4–5 s per op.
+  - ASYNC: one window, no wait, about 0.6 s. Stale reads are flagged as `stale_suspected`.
+- **Measured accuracy (live):**
+  - 30/30 calibration routes are correct, worst error 5 m.
+  - 7/7 smoke cases are correct.
+  - SUB/CMP with both operands in the two "Head toward" stretches returns AMBIGUOUS, about 0.1% of pairs.
+- **Backups:** `--replay` serves recorded tapes when the Wi-Fi fails. `--osrm` is labelled "OSRM (not Google)". `--fake` is for dashboard work.
+- **Flag mapping (resolved):** ISA v1 uses the ALU's flags unchanged: `N` is SUB/CMP's borrow (A < B) and `C` is ADD's carry.
 
-- **Protocol:** HTTPS REST + NDJSON streaming (`https://lichess.org/api/bot/game/...`) using OAuth Bearer tokens for two freshly created BOT accounts (`POST /api/bot/account/upgrade`).
+### 4.4 Hard Drive (Persistent Block Storage) — Lichess Studies API (LICHESS_HDD)
 
-Bit Encoding (4 Bits per Half-Move / 1 Byte per Full Move):
+- **Protocol:** Lichess Studies API over HTTPS. It needs one account and one personal token with `study:read` and `study:write`.
+- **Geometry:**
+  - **Drive:** one private study.
+  - **Sectors:** one chapter (game) per sector. A study has up to 64 chapters, so the drive has at most 63 sectors.
+  - **Calls:**
+    - Write a sector in place: `POST /api/study/{id}/{chapter}/moves`.
+    - Read the whole drive in one request: `GET /api/study/{id}.pgn`.
+- **Encoding:**
+  - At each position, list the legal moves that don't end the game (no checkmate, stalemate, threefold repetition, 50-move rule or insufficient material), sorted by UCI.
+  - With `n` safe moves, a move carries `floor(log2 n)` bits. The measured average is 3.3–3.8 bits per half-move.
+- **Sector record:** `seq(2) | length(1) | next(1) | checksum(1) | payload(≤48)`. One sector holds one Spotify memory bank, and `next` chains sectors into files.
+- **Limits (measured):**
+  - Lichess silently cuts a chapter off at 600 half-moves, and the checksum catches the damage.
+  - Capacity is about 3 KB per study (63 × 48 bytes).
+  - At most 1 request per second, with a 60 s back-off on HTTP 429.
+- **Sync behaviour:**
+  - **SYNC:** a write increments the sector's `seq`, then re-reads until Lichess serves that `seq` (the read-after-write barrier). Stale reads are counted.
+  - **ASYNC:** the write returns immediately into a store buffer, and a later barrier waits for it.
+- **Role in ISA v1:** memory-mapped at 0x22 (sector) and 0x23 (data), and reachable with `DSK Rd, mode`. It can also boot and save programs.
+- **Implementation:** `chessdisk/`, tested live. It still needs moving to `components/disk_lichess` behind an HTTP service on port 8004.
 
-- Generate all legal moves in deterministic lexicographical UCI order.
-- **Safety Filter:** Remove any move resulting in checkmate, stalemate, or threefold repetition so arbitrary data never accidentally kills the disk.
-- Encode each 4-bit nibble (0x0–0xF) as the move at index `nibble` in the filtered legal-move list (if fewer than 16 safe moves exist, emit escape index 0 and allocate a new continuation game).
+### 4.5 Input Controller — Twitch Live Chat (TWITCH_IN)
 
-Storage Geometry:
-
-- 1 Lichess Game = 1 Disk Sector (holds ~32–40 bytes across 32–40 full moves).
-- Append-only write (`POST /api/bot/game/{gameId}/move/{uci}`); reading replays the game's move stream (`GET /api/bot/game/stream/{gameId}`) to recover stored bytes. Resignation = EOF.
-
-### 4.5 Input Controller — Webcam Barcode Scanner
-
-- **Protocol:** Local browser (html5-qrcode) or Python (pyzbar) sending decoded payloads via HTTP `POST /irq/input` to n8n.
-
-Bit Mapping:
-
-- Standard retail EAN-13/UPC-A barcodes (snacks/drinks at the table) map their trailing digits (`digits % 256` or direct 2-digit BCD) to an 8-bit data byte.
-- Custom printed Code-128 barcodes encode raw hex bytes (0x00–0xFF) directly for deterministic program input.
-
-**Signaling:** Latches the 8-bit value into MMIO register 0x20 and sets the IRQ bit (bit 3) in FLAGS (0x06) until cleared by an IN instruction.
+- **Protocol:**
+  - Twitch IRC over TLS (`irc.chat.twitch.tv:6697`), with an anonymous read-only login (`justinfanNNNNN`) and the `twitch.tv/tags` capability.
+  - No account, key or daily quota is needed. Viewers need a Twitch account to type.
+- **What viewers type:**
+  - **Maths** such as `1+1` or `what's 7 + 2 - 4?` is compiled into a program (currently v0.1 code, `LOADI 7, ADDI 2, SUBI 4, OUT, HALT`; to be ported to ISA v1). This is translation, not calculation: the CPU and the Maps ALU work out the answer. Numbers are 0–255, only `+` and `-` are supported, and a job has at most 8 terms, so it fits in one memory bank.
+  - **`!in N`** queues the byte N for the `IN` instruction.
+  - **`!run`, `!pause`, `!step`, `!reset`, `!skip`** are control commands, accepted only from the broadcaster and moderators.
+- **Signalling:**
+  - Jobs, input bytes and controls are kept in bounded queues.
+  - `IN` in SYNC waits for a fresh byte. In ASYNC it returns the last latched value at once and flags it as stale if it was already read.
+  - A waiting byte is the IRQ: the control unit mirrors the latch status into FLAGS bit 3.
+- **Out-of-sync handling:**
+  - Messages seen twice after a reconnect are dropped.
+  - Chat from before start-up is skipped. There's a 5 s allowance for the gap between Twitch's clock and ours.
+  - Each message's lateness is logged.
+  - Each viewer has a cooldown.
+  - Full queues refuse new items rather than growing.
+- **Status:**
+  - The `chatinput/` library is tested live. Messages reach the program in under 1 s, and jobs run from the Lichess drive.
+  - The HTTP service on port 8005, `--record`/`--replay` and the move to `components/input_twitch` are still to do.
+- **Alternatives:**
+  - **YouTube live chat:** gRPC `streamList`, in `chatinput/youtube.py`. It costs 5 quota units per connection out of 10,000 a day.
+  - **Webcam barcode scanner:** Code-128 or EAN codes, decoded with pyzbar or OpenCV, with the same queue and IRQ behaviour.
 
 ### 4.6 Output GPU & Verification — Strava API + Small ML Readout
 
@@ -223,12 +249,13 @@ Rendering Pipeline:
 
 ### 4.7 Motherboard Visualizer (Real-Time Telemetry Dashboard)
 
-- **Protocol:** WebSocket client listening on `ws://localhost:8080/telemetry` for every Canonical Bus Frame emitted by n8n.
+- **Protocol:** WebSocket client on the control unit's `ws://localhost:8000/ws`, served at `http://localhost:8000/`.
 
 Live Component Tiles:
 
 - Wikipedia Clock oscilloscope (jitter waveform + latest triggering article)
-- Spotify ROM & RAM live 64-slot track grid (highlights active reads/writes + optional live audio playback)
+- Google Calendar decoder grid (selected cell, micro-op stream, trace lane)
+- Spotify ROM & RAM live track grid (highlights active reads/writes + optional live audio playback)
 - Google Maps ALU live Leaflet/Maps route panel (animates `W[A] -> E[B]` legs per op)
 - Lichess 2D chessboard animating disk sectors + Stockfish integrity readout
 - Strava GPX route map + live 28x28 CNN classification readout

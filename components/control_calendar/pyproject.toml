@@ -1,0 +1,29 @@
+[project]
+name = "control_calendar"
+version = "0.1.0"
+description = "OoS-8 control unit (GCAL_CU): a microcode decoder made of Google Calendar events"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "pydantic",
+    "httpx",
+    "google-api-python-client",
+    "google-auth-oauthlib",
+    "pyyaml",
+    "truststore",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "."]

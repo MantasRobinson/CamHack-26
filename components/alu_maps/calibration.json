@@ -1,0 +1,1067 @@
+{
+ "date": "2026-11-28T14:03:16+00:00",
+ "backend": "google",
+ "locale": "en-GB",
+ "unit_m": 1000.0,
+ "ambiguous_limit_m": 300.0,
+ "seed": 2026,
+ "max_abs_residual_m": 5.0,
+ "routes": [
+  {
+   "op": "ADD",
+   "a": 0,
+   "b": 0,
+   "origin": [
+    "W",
+    0
+   ],
+   "destination": [
+    "E",
+    0
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.639591,128.999302&destination=-31.639591,128.999302&travelmode=driving",
+   "distance_m": 0.0,
+   "displayed_text": "",
+   "heading_text": "",
+   "roads": [],
+   "maneuvers": [],
+   "tz_warning": false,
+   "zero": true,
+   "latency_ms": 3933,
+   "units": 0,
+   "residual_m": 0.0,
+   "result": "0x00",
+   "flags": {
+    "Z": true,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "ADD",
+   "a": 255,
+   "b": 255,
+   "origin": [
+    "W",
+    255
+   ],
+   "destination": [
+    "E",
+    255
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.999951,126.393395&destination=-31.410554,131.614209&travelmode=driving",
+   "distance_m": 510000.0,
+   "displayed_text": "510 km",
+   "heading_text": "Head southeast on National Highway 1",
+   "roads": [
+    "National Highway 1",
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head southeast on National Highway 1",
+    "Continue onto National Highway A1"
+   ],
+   "tz_warning": true,
+   "zero": false,
+   "latency_ms": 3969,
+   "units": 510,
+   "residual_m": 0.0,
+   "result": "0xFE",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": true
+   },
+   "ok": true
+  },
+  {
+   "op": "ADD",
+   "a": 255,
+   "b": 1,
+   "origin": [
+    "W",
+    255
+   ],
+   "destination": [
+    "E",
+    1
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.999951,126.393395&destination=-31.635305,129.008577&travelmode=driving",
+   "distance_m": 256000.0,
+   "displayed_text": "256 km",
+   "heading_text": "Head southeast on National Highway 1",
+   "roads": [
+    "National Highway 1",
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head southeast on National Highway 1",
+    "Continue onto National Highway A1"
+   ],
+   "tz_warning": true,
+   "zero": false,
+   "latency_ms": 3981,
+   "units": 256,
+   "residual_m": 0.0,
+   "result": "0x00",
+   "flags": {
+    "Z": true,
+    "N": false,
+    "C": true
+   },
+   "ok": true
+  },
+  {
+   "op": "ADD",
+   "a": 1,
+   "b": 0,
+   "origin": [
+    "W",
+    1
+   ],
+   "destination": [
+    "E",
+    0
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.644241,128.990269&destination=-31.639591,128.999302&travelmode=driving",
+   "distance_m": 1001.0,
+   "displayed_text": "1.0 km",
+   "heading_text": "Head northeast on National Highway 1",
+   "roads": [
+    "National Highway 1"
+   ],
+   "maneuvers": [
+    "Head northeast on National Highway 1"
+   ],
+   "tz_warning": false,
+   "zero": false,
+   "latency_ms": 4060,
+   "units": 1,
+   "residual_m": 1.0,
+   "result": "0x01",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "ADD",
+   "a": 128,
+   "b": 128,
+   "origin": [
+    "W",
+    128
+   ],
+   "destination": [
+    "E",
+    128
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.888735,127.699196&destination=-31.574239,130.33093&travelmode=driving",
+   "distance_m": 256000.0,
+   "displayed_text": "256 km",
+   "heading_text": "Head toward Forrest-Mundrabilla Rd",
+   "roads": [
+    "National Highway A1",
+    "National Highway 1"
+   ],
+   "maneuvers": [
+    "Head toward Forrest-Mundrabilla Rd",
+    "Continue onto National Highway A1"
+   ],
+   "tz_warning": true,
+   "zero": false,
+   "latency_ms": 4130,
+   "units": 256,
+   "residual_m": 0.0,
+   "result": "0x00",
+   "flags": {
+    "Z": true,
+    "N": false,
+    "C": true
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 0,
+   "b": 255,
+   "origin": [
+    "S",
+    0
+   ],
+   "destination": [
+    "S",
+    255
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.634757,129.029087&destination=-31.42346,131.641971&travelmode=driving",
+   "distance_m": 255003.0,
+   "displayed_text": "255 km",
+   "heading_text": "Head east on National Highway A1",
+   "roads": [
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head east on National Highway A1"
+   ],
+   "tz_warning": false,
+   "zero": false,
+   "latency_ms": 3957,
+   "units": 255,
+   "residual_m": 3.0,
+   "result": "0x01",
+   "flags": {
+    "Z": false,
+    "N": true,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 255,
+   "b": 0,
+   "origin": [
+    "S",
+    255
+   ],
+   "destination": [
+    "S",
+    0
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.42346,131.641971&destination=-31.634757,129.029087&travelmode=driving",
+   "distance_m": 255003.0,
+   "displayed_text": "255 km",
+   "heading_text": "Head northwest on National Highway A1",
+   "roads": [
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head northwest on National Highway A1"
+   ],
+   "tz_warning": false,
+   "zero": false,
+   "latency_ms": 3909,
+   "units": 255,
+   "residual_m": 3.0,
+   "result": "0xFF",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 7,
+   "b": 7,
+   "origin": [
+    "S",
+    7
+   ],
+   "destination": [
+    "S",
+    7
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.648116,129.100851&destination=-31.648116,129.100851&travelmode=driving",
+   "distance_m": 0.0,
+   "displayed_text": "",
+   "heading_text": "",
+   "roads": [],
+   "maneuvers": [],
+   "tz_warning": false,
+   "zero": true,
+   "latency_ms": 3880,
+   "units": 0,
+   "residual_m": 0.0,
+   "result": "0x00",
+   "flags": {
+    "Z": true,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 100,
+   "b": 100,
+   "origin": [
+    "S",
+    100
+   ],
+   "destination": [
+    "S",
+    100
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.56982,130.068964&destination=-31.56982,130.068964&travelmode=driving",
+   "distance_m": 0.0,
+   "displayed_text": "",
+   "heading_text": "",
+   "roads": [],
+   "maneuvers": [],
+   "tz_warning": false,
+   "zero": true,
+   "latency_ms": 3902,
+   "units": 0,
+   "residual_m": 0.0,
+   "result": "0x00",
+   "flags": {
+    "Z": true,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 200,
+   "b": 200,
+   "origin": [
+    "S",
+    200
+   ],
+   "destination": [
+    "S",
+    200
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.393676,131.079644&destination=-31.393676,131.079644&travelmode=driving",
+   "distance_m": 0.0,
+   "displayed_text": "",
+   "heading_text": "",
+   "roads": [],
+   "maneuvers": [],
+   "tz_warning": false,
+   "zero": true,
+   "latency_ms": 3885,
+   "units": 0,
+   "residual_m": 0.0,
+   "result": "0x00",
+   "flags": {
+    "Z": true,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "ADD",
+   "a": 163,
+   "b": 52,
+   "origin": [
+    "W",
+    163
+   ],
+   "destination": [
+    "E",
+    52
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.911855,127.3326&destination=-31.617241,129.536527&travelmode=driving",
+   "distance_m": 214999.0,
+   "displayed_text": "215 km",
+   "heading_text": "Head east on National Highway 1",
+   "roads": [
+    "National Highway 1",
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head east on National Highway 1",
+    "Continue onto National Highway A1"
+   ],
+   "tz_warning": true,
+   "zero": false,
+   "latency_ms": 4000,
+   "units": 215,
+   "residual_m": -1.0,
+   "result": "0xD7",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "ADD",
+   "a": 215,
+   "b": 251,
+   "origin": [
+    "W",
+    215
+   ],
+   "destination": [
+    "E",
+    251
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.921076,126.795301&destination=-31.399667,131.574181&travelmode=driving",
+   "distance_m": 466001.0,
+   "displayed_text": "466 km",
+   "heading_text": "Head northeast on National Highway 1",
+   "roads": [
+    "National Highway 1",
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head northeast on National Highway 1",
+    "Continue onto National Highway A1"
+   ],
+   "tz_warning": true,
+   "zero": false,
+   "latency_ms": 3901,
+   "units": 466,
+   "residual_m": 1.0,
+   "result": "0xD2",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": true
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 122,
+   "b": 1,
+   "origin": [
+    "S",
+    122
+   ],
+   "destination": [
+    "S",
+    1
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.572312,130.299357&destination=-31.63601,129.039544&travelmode=driving",
+   "distance_m": 121003.0,
+   "displayed_text": "121 km",
+   "heading_text": "Head west on National Highway A1",
+   "roads": [
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head west on National Highway A1"
+   ],
+   "tz_warning": false,
+   "zero": false,
+   "latency_ms": 3898,
+   "units": 121,
+   "residual_m": 3.0,
+   "result": "0x79",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "ADD",
+   "a": 56,
+   "b": 147,
+   "origin": [
+    "W",
+    56
+   ],
+   "destination": [
+    "E",
+    147
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.791178,128.443112&destination=-31.553735,130.528748&travelmode=driving",
+   "distance_m": 203000.0,
+   "displayed_text": "203 km",
+   "heading_text": "Head east on National Highway 1",
+   "roads": [
+    "National Highway 1",
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head east on National Highway 1",
+    "Continue onto National Highway A1"
+   ],
+   "tz_warning": true,
+   "zero": false,
+   "latency_ms": 3943,
+   "units": 203,
+   "residual_m": 0.0,
+   "result": "0xCB",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "ADD",
+   "a": 230,
+   "b": 5,
+   "origin": [
+    "W",
+    230
+   ],
+   "destination": [
+    "E",
+    5
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.96527,126.646967&destination=-31.637263,129.050002&travelmode=driving",
+   "distance_m": 234997.0,
+   "displayed_text": "235 km",
+   "heading_text": "Head east on National Highway 1",
+   "roads": [
+    "National Highway 1",
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head east on National Highway 1",
+    "Continue onto National Highway A1"
+   ],
+   "tz_warning": true,
+   "zero": false,
+   "latency_ms": 3935,
+   "units": 235,
+   "residual_m": -3.0,
+   "result": "0xEB",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 160,
+   "b": 107,
+   "origin": [
+    "S",
+    160
+   ],
+   "destination": [
+    "S",
+    107
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.53352,130.694471&destination=-31.573278,130.142601&travelmode=driving",
+   "distance_m": 52996.0,
+   "displayed_text": "53.0 km",
+   "heading_text": "Head west on National Highway A1",
+   "roads": [
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head west on National Highway A1"
+   ],
+   "tz_warning": false,
+   "zero": false,
+   "latency_ms": 3914,
+   "units": 53,
+   "residual_m": -4.0,
+   "result": "0x35",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 128,
+   "b": 178,
+   "origin": [
+    "S",
+    128
+   ],
+   "destination": [
+    "S",
+    178
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.57581,130.362538&destination=-31.458433,130.861339&travelmode=driving",
+   "distance_m": 50005.0,
+   "displayed_text": "50.0 km",
+   "heading_text": "Head east on National Highway A1",
+   "roads": [
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head east on National Highway A1"
+   ],
+   "tz_warning": false,
+   "zero": false,
+   "latency_ms": 3881,
+   "units": 50,
+   "residual_m": 5.0,
+   "result": "0xCE",
+   "flags": {
+    "Z": false,
+    "N": true,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 192,
+   "b": 39,
+   "origin": [
+    "S",
+    192
+   ],
+   "destination": [
+    "S",
+    39
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.420208,131.001277&destination=-31.631821,129.432305&travelmode=driving",
+   "distance_m": 153000.0,
+   "displayed_text": "153 km",
+   "heading_text": "Head southwest on National Highway A1",
+   "roads": [
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head southwest on National Highway A1"
+   ],
+   "tz_warning": false,
+   "zero": false,
+   "latency_ms": 3945,
+   "units": 153,
+   "residual_m": 0.0,
+   "result": "0x99",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 45,
+   "b": 149,
+   "origin": [
+    "S",
+    45
+   ],
+   "destination": [
+    "S",
+    149
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.62309,129.494845&destination=-31.552336,130.581482&travelmode=driving",
+   "distance_m": 103999.0,
+   "displayed_text": "104 km",
+   "heading_text": "Head east on National Highway A1",
+   "roads": [
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head east on National Highway A1"
+   ],
+   "tz_warning": false,
+   "zero": false,
+   "latency_ms": 3947,
+   "units": 104,
+   "residual_m": -1.0,
+   "result": "0x98",
+   "flags": {
+    "Z": false,
+    "N": true,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 234,
+   "b": 72,
+   "origin": [
+    "S",
+    234
+   ],
+   "destination": [
+    "S",
+    72
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.368089,131.43148&destination=-31.599813,129.776787&travelmode=driving",
+   "distance_m": 162000.0,
+   "displayed_text": "162 km",
+   "heading_text": "Head west on National Highway A1",
+   "roads": [
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head west on National Highway A1"
+   ],
+   "tz_warning": false,
+   "zero": false,
+   "latency_ms": 3951,
+   "units": 162,
+   "residual_m": 0.0,
+   "result": "0xA2",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 12,
+   "b": 188,
+   "origin": [
+    "S",
+    12
+   ],
+   "destination": [
+    "S",
+    188
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.658099,129.150817&destination=-31.433444,130.962082&travelmode=driving",
+   "distance_m": 176000.0,
+   "displayed_text": "176 km",
+   "heading_text": "Head east on National Highway A1",
+   "roads": [
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head east on National Highway A1"
+   ],
+   "tz_warning": false,
+   "zero": false,
+   "latency_ms": 3934,
+   "units": 176,
+   "residual_m": 0.0,
+   "result": "0x50",
+   "flags": {
+    "Z": false,
+    "N": true,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 236,
+   "b": 216,
+   "origin": [
+    "S",
+    236
+   ],
+   "destination": [
+    "S",
+    216
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.371341,131.452199&destination=-31.366443,131.24337&travelmode=driving",
+   "distance_m": 19999.0,
+   "displayed_text": "20.0 km",
+   "heading_text": "Head west on National Highway A1",
+   "roads": [
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head west on National Highway A1"
+   ],
+   "tz_warning": false,
+   "zero": false,
+   "latency_ms": 3930,
+   "units": 20,
+   "residual_m": -1.0,
+   "result": "0x14",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "ADD",
+   "a": 204,
+   "b": 255,
+   "origin": [
+    "W",
+    204
+   ],
+   "destination": [
+    "E",
+    255
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.900069,126.906467&destination=-31.410554,131.614209&travelmode=driving",
+   "distance_m": 458998.0,
+   "displayed_text": "459 km",
+   "heading_text": "Head east on National Highway 1",
+   "roads": [
+    "National Highway 1",
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head east on National Highway 1",
+    "Continue onto National Highway A1"
+   ],
+   "tz_warning": true,
+   "zero": false,
+   "latency_ms": 3948,
+   "units": 459,
+   "residual_m": -2.0,
+   "result": "0xCB",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": true
+   },
+   "ok": true
+  },
+  {
+   "op": "ADD",
+   "a": 217,
+   "b": 251,
+   "origin": [
+    "W",
+    217
+   ],
+   "destination": [
+    "E",
+    251
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.929222,126.776799&destination=-31.399667,131.574181&travelmode=driving",
+   "distance_m": 467999.0,
+   "displayed_text": "468 km",
+   "heading_text": "Head east on National Highway 1",
+   "roads": [
+    "National Highway 1",
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head east on National Highway 1",
+    "Continue onto National Highway A1"
+   ],
+   "tz_warning": true,
+   "zero": false,
+   "latency_ms": 3900,
+   "units": 468,
+   "residual_m": -1.0,
+   "result": "0xD4",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": true
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 132,
+   "b": 215,
+   "origin": [
+    "S",
+    132
+   ],
+   "destination": [
+    "S",
+    215
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.572138,130.404227&destination=-31.367164,131.232873&travelmode=driving",
+   "distance_m": 83002.0,
+   "displayed_text": "83.0 km",
+   "heading_text": "Head toward Cook Rd",
+   "roads": [
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head toward Cook Rd"
+   ],
+   "tz_warning": false,
+   "zero": false,
+   "latency_ms": 3944,
+   "reverse_heading_text": "Head west on National Highway A1",
+   "units": 83,
+   "residual_m": 2.0,
+   "result": "0xAD",
+   "flags": {
+    "Z": false,
+    "N": true,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 12,
+   "b": 114,
+   "origin": [
+    "S",
+    12
+   ],
+   "destination": [
+    "S",
+    114
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.658099,129.150817&destination=-31.566334,130.21564&travelmode=driving",
+   "distance_m": 102000.0,
+   "displayed_text": "102 km",
+   "heading_text": "Head east on National Highway A1",
+   "roads": [
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head east on National Highway A1"
+   ],
+   "tz_warning": false,
+   "zero": false,
+   "latency_ms": 3880,
+   "units": 102,
+   "residual_m": 0.0,
+   "result": "0x9A",
+   "flags": {
+    "Z": false,
+    "N": true,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "ADD",
+   "a": 25,
+   "b": 52,
+   "origin": [
+    "W",
+    25
+   ],
+   "destination": [
+    "E",
+    52
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.713867,128.756972&destination=-31.617241,129.536527&travelmode=driving",
+   "distance_m": 77000.0,
+   "displayed_text": "77.0 km",
+   "heading_text": "Head east on National Highway 1",
+   "roads": [
+    "National Highway 1",
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head east on National Highway 1",
+    "Continue onto National Highway A1"
+   ],
+   "tz_warning": true,
+   "zero": false,
+   "latency_ms": 3882,
+   "units": 77,
+   "residual_m": 0.0,
+   "result": "0x4D",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 240,
+   "b": 72,
+   "origin": [
+    "S",
+    240
+   ],
+   "destination": [
+    "S",
+    72
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.380809,131.492849&destination=-31.599813,129.776787&travelmode=driving",
+   "distance_m": 168000.0,
+   "displayed_text": "168 km",
+   "heading_text": "Head west on National Highway A1",
+   "roads": [
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head west on National Highway A1"
+   ],
+   "tz_warning": false,
+   "zero": false,
+   "latency_ms": 3929,
+   "units": 168,
+   "residual_m": 0.0,
+   "result": "0xA8",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 117,
+   "b": 62,
+   "origin": [
+    "S",
+    117
+   ],
+   "destination": [
+    "S",
+    62
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.566533,130.247017&destination=-31.609351,129.672778&travelmode=driving",
+   "distance_m": 55001.0,
+   "displayed_text": "55.0 km",
+   "heading_text": "Head west on National Highway A1",
+   "roads": [
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head west on National Highway A1"
+   ],
+   "tz_warning": false,
+   "zero": false,
+   "latency_ms": 3915,
+   "units": 55,
+   "residual_m": 1.0,
+   "result": "0x37",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  },
+  {
+   "op": "SUB",
+   "a": 240,
+   "b": 128,
+   "origin": [
+    "S",
+    240
+   ],
+   "destination": [
+    "S",
+    128
+   ],
+   "url": "https://www.google.com/maps/dir/?api=1&origin=-31.380809,131.492849&destination=-31.57581,130.362538&travelmode=driving",
+   "distance_m": 112001.0,
+   "displayed_text": "112 km",
+   "heading_text": "Head west on National Highway A1",
+   "roads": [
+    "National Highway A1"
+   ],
+   "maneuvers": [
+    "Head west on National Highway A1"
+   ],
+   "tz_warning": false,
+   "zero": false,
+   "latency_ms": 3895,
+   "units": 112,
+   "residual_m": 1.0,
+   "result": "0x70",
+   "flags": {
+    "Z": false,
+    "N": false,
+    "C": false
+   },
+   "ok": true
+  }
+ ],
+ "passed": true
+}
