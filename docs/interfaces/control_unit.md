@@ -148,7 +148,7 @@ Error codes (in `error` messages and `POST /control` errors):
 | `DECODE_FAILED`  | the Calendar cell is missing, duplicated or unparseable |
 | `BAD_REGISTER`   | register field 4..F, or byte 1 not 0x00..0x03 where a register is expected |
 | `BAD_MODE`       | DSK mode not 0x00/0x01 |
-| `BAD_ADDRESS`    | address not mapped (RAM is 0x00..0x1F, MMIO 0x20..0x23 and VRAM 0x80..0xFF) or wrong direction (read 0x21) |
+| `BAD_ADDRESS`    | address not mapped (RAM is 0x00..0x1F, MMIO 0x20..0x23 and VRAM 0x30..0xFF) or wrong direction (read 0x21) |
 | `ALU_ERROR`      | the ALU returned an error (its code is in the message); no value is used |
 | `SUBSYSTEM_DOWN` | an adapter could not reach its component |
 | `CALENDAR_ERROR` | Calendar API failure after backoff |
@@ -201,7 +201,7 @@ Per instruction: 2 reads (decode `events.list`, `PC_INC` `events.instances`; jum
 - **Input**: no service exists yet (`chatinput/` is a library); mocked. Needed:
   `GET /latch` → `{"data", "ready": bool}` (ready = IRQ) and `POST /latch/read` (consumes it).
 - **Output (`output_strava`)**: live, `POST /render` on 8006; works with `serve --dry-run`.
-- **VRAM (`gpu_sheets`, 0x80..0xFF)**: live on 8007 (`urls.vram`), mockable as `vram`. A write is
+- **VRAM (`gpu_sheets`, 0x30..0xFF)**: live on 8007 (`urls.vram`), mockable as `vram`. A write is
   `POST /gpu {"op": "TILE", "args": [addr, data]}`, then `FLIP` if `GET /health` says the GPU is
   double buffered (`sync_mode: SYNC`); a read is `POST /vram/read {addr, sync_mode}` → `{data}`.
   Contract: [gpu_sheets.md](gpu_sheets.md).

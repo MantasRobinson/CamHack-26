@@ -129,14 +129,14 @@ The CU loads only the committed JSON.
 
 - `fib.asm`: 14 Fibonacci terms, 0 to 233 (`... 0x90 0xE9`).
 - `fib_short.asm`: the same program with the counter at 5 (`0x00 0x01 0x01 0x02 0x03`).
-- `snake.asm`: Snake on the GPU's tile map (VRAM 0x80..0xFF). See below.
+- `snake.asm`: Snake on the GPU's tile map (VRAM 0x30..0xFF). See below.
 
 Constants: `NAME = value` lines, usable wherever a byte is.
 
 ## Snake
 
 `snake.asm` is 44 instructions. The board is the GPU's tile map in Google Sheets, memory-mapped at
-0x80..0xFF (16 × 8 tiles, one tile right = +0x01, one down = +0x10). Moving the head is one `ADD`
+0x30..0xFF (16 × 13 tiles, one tile right = +0x01, one down = +0x10). Moving the head is one `ADD`
 on the Maps ALU, looking ahead is one `LDP` from the GPU's tile memory (mirrored to the Sheet), drawing is one `STP`. Each body tile
 stores the heading the snake left it by, and the tail reads its own tile to follow, so the body
 needs no RAM. R0 is never written, so it stays 0x00 (the empty tile). Food comes from the Lichess

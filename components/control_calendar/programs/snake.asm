@@ -1,7 +1,7 @@
 ; Snake on the OoS-8 (ISA v1).
 ;
-; The board is the GPU's tile map, memory-mapped at 0x80..0xFF and mirrored to Google Sheets: 16 x 8
-; tiles, address 0x80 + row*16 + column, so one tile right is +0x01 and one tile down is +0x10.
+; The board is the GPU's tile map, memory-mapped at 0x30..0xFF and mirrored to Google Sheets: 16 x 13
+; tiles, address 0x30 + row*16 + column, so one tile right is +0x01 and one tile down is +0x10.
 ; Moving is one ADD on the Google Maps ALU, looking ahead (collision) is one LDP from the GPU,
 ; and drawing is one STP.
 ;
@@ -26,7 +26,7 @@ SECTOR = 0x22       ; MMIO: the disk's sector register
 HEADT  = 0x02       ; tile bytes; colours are in docs/interfaces/gpu_sheets.md
 FOOD   = 0x03
 
-        LDI R1, 0xA5        ; the seeded snake: tail 0xA3, body 0xA4, head 0xA5
+        LDI R1, 0xA5        ; the seeded snake (row 7): tail 0xA3, body 0xA4, head 0xA5
         ST  R1, HEAD
         LDI R1, 0xA3
         ST  R1, TAIL

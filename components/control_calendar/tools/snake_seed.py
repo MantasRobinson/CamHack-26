@@ -22,14 +22,16 @@ from control_calendar import isa
 from control_calendar.adapters.http import HttpComponent
 
 WALL, EMPTY, HEADT, FOOD, RIGHT = 0x04, 0x00, 0x02, 0x03, 0x01
-SNAKE = [(0xA3, RIGHT), (0xA4, RIGHT), (0xA5, HEADT)]  # tail .. head, heading right
+BASE, COLS = isa.VRAM_BASE, 16
+ROWS = len(isa.VRAM_ADDRS) // COLS                      # 13: the board is 16 x 13 tiles
+SNAKE = [(0xA3, RIGHT), (0xA4, RIGHT), (0xA5, HEADT)]  # tail .. head (row 7), heading right
 FIRST_FOOD = 0xA9
 FOOD_LIST = [0xC7, 0xB2, 0xDB, 0x9C, 0xE4, 0xBA]  # disk sectors 1, 2, ...; then 0x00 ends it
 
 
 def board_commands() -> list[tuple[str, list[int]]]:
-    """GPU commands: walls everywhere, a 14 x 6 empty playfield, the snake, the first food."""
-    cmds = [("TFILL", [0x80, 16, 8, WALL]), ("TFILL", [0x91, 14, 6, EMPTY])]
+    """GPU commands: walls everywhere, a 14 x 11 empty playfield, the snake, the first food."""
+    cmds = [("TFILL", [BASE, COLS, ROWS, WALL]), ("TFILL", [BASE + COLS + 1, COLS - 2, ROWS - 2, EMPTY])]
     cmds += [("TILE", [addr, value]) for addr, value in SNAKE]
     return cmds + [("TILE", [FIRST_FOOD, FOOD])]
 
@@ -44,10 +46,10 @@ def disk_writes(sectors: int | None = None) -> list[tuple[int, int]]:
 
 def board_tiles() -> dict[int, int]:
     """The tile map board_commands() draws (for mocks and tests)."""
-    tiles = {a: WALL for a in range(0x80, 0x100)}
-    for row in range(1, 7):
-        for col in range(1, 15):
-            tiles[0x80 + row * 16 + col] = EMPTY
+    tiles = {a: WALL for a in range(BASE, 0x100)}
+    for row in range(1, ROWS - 1):
+        for col in range(1, COLS - 1):
+            tiles[BASE + row * COLS + col] = EMPTY
     tiles.update(dict(SNAKE))
     tiles[FIRST_FOOD] = FOOD
     return tiles

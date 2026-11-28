@@ -5,7 +5,7 @@ Tabs:
             The CPU's commands run on the GPU at once and are logged here ("done") at the
             next publish. A row typed in by hand with status "queued" is run, then marked.
   vram      the framebuffer: WIDTH x HEIGHT cells, each cell's background colour is a pixel.
-  tiles     the tile map: 16 x 8 cells, each holding one tile byte as hex text ("0x04"),
+  tiles     the tile map: 16 x 13 cells, each holding one tile byte as hex text ("0x04"),
             published from the GPU's tile memory. The CPU's ASYNC VRAM reads come from here.
 
 Google allows about 60 reads and 60 writes a minute per user, so every request goes
@@ -167,6 +167,10 @@ class GoogleSheet:
             {"updateSheetProperties": {"properties": {"sheetId": sid, "gridProperties": {
                 "rowCount": HEIGHT, "columnCount": WIDTH, "hideGridlines": True}},
                 "fields": "gridProperties(rowCount,columnCount,hideGridlines)"}},
+            # an existing tiles tab may be from a smaller board: resize it to the tile map
+            {"updateSheetProperties": {"properties": {"sheetId": self.tiles_sheet_id, "gridProperties": {
+                "rowCount": TILE_ROWS, "columnCount": TILE_COLS}},
+                "fields": "gridProperties(rowCount,columnCount)"}},
             {"updateDimensionProperties": {"range": {"sheetId": sid, "dimension": "COLUMNS",
                                                      "startIndex": 0, "endIndex": WIDTH},
                                            "properties": {"pixelSize": 16}, "fields": "pixelSize"}},

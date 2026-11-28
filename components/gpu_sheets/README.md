@@ -9,7 +9,8 @@ The CPU's output becomes GPU commands, run on the GPU at once. About once a seco
 publishes to a Google Sheet in one write: the commands as log rows, the framebuffer (one cell per
 pixel) and the tile map, so games run at CPU speed and the Sheet trails by about a second. Contract and the FPGA UART protocol: [docs/interfaces/gpu_sheets.md](../../docs/interfaces/gpu_sheets.md).
 
-**Tile map (memory-mapped VRAM):** CPU addresses 0x80..0xFF are 16 × 8 tiles of 4 × 3 px.
+**Tile map (memory-mapped VRAM):** CPU addresses 0x30..0xFF are 16 × 13 square tiles of 4 × 4 px
+(the screen is 64 × 52 px).
 `TILE addr v` / `TFILL addr w h v` store tile bytes and paint them; a third tab, `tiles`, holds
 the tile bytes as hex text, and `POST /vram/read` reads one back (SYNC from the GPU's tile memory;
 ASYNC from that tab, so it can return a stale byte). To change a tile live, add a `commands` row
@@ -48,7 +49,7 @@ In the viewer, type `CLEAR 1`, `PUTC 0x48`, `PUTC 0x49`, `FLIP`, or switch to si
 watch every draw land immediately (tearing). From the computer: the control unit sends each
 output byte as `POST /gpu` (e.g. `{"op": "PUTN", "data": "0x2A"}` then `{"op": "FLIP"}`; `PUTC` for text) and it is drawn too.
 
-Tiles: `TFILL 0x80 16 8 4` (all wall), `TFILL 0x91 14 6 0` (empty playfield), `TILE 0xA5 2` (a head),
+Tiles: `TFILL 0x30 16 13 4` (all wall), `TFILL 0x41 14 11 0` (empty playfield), `TILE 0xA5 2` (a head),
 `FLIP`. Read one back:
 
 ```powershell

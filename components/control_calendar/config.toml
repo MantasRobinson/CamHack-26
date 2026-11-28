@@ -16,7 +16,7 @@ disk = "http://127.0.0.1:8004"
 input = "http://127.0.0.1:8005"
 output = "http://127.0.0.1:8006"
 clock = "http://127.0.0.1:8765"   # wikiclock --ui; `run` calls its /api/resume
-vram = "http://127.0.0.1:8007"     # gpu_sheets: the GPU tile map at 0x80..0xFF
+vram = "http://127.0.0.1:8007"     # gpu_sheets: the GPU tile map at 0x30..0xFF
 
 [calendar]
 credentials = "secrets/credentials.json"

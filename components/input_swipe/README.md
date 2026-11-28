@@ -20,7 +20,7 @@ OOS-8 input latch (`SWIPE_INPUT`, port `8005`), a drop-in for `control_calendar`
 
 | `--encoding` | Board | RIGHT | LEFT | DOWN | UP | Program | Mode |
 |---|---|---|---|---|---|---|---|
-| `tile16` | 16x8 GPU tile map | 0x01 | 0xFF | 0x10 | 0xF0 | `snake` | joystick |
+| `tile16` | 16x13 GPU tile map | 0x01 | 0xFF | 0x10 | 0xF0 | `snake` | joystick |
 | `grid8` (CLI default) | 8x8 | 0x01 | 0xFF | 0x08 | 0xF8 | `snake_swipe` | FIFO |
 
 - **Joystick** (real-time Snake): a read never blocks. It returns the next queued turn, else the

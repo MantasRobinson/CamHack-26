@@ -134,7 +134,7 @@ class MockInput:
 
 
 class MockVram:
-    """The GPU's 128-byte tile map (0x80..0xFF), all 0x00 (empty) at start."""
+    """The GPU's 208-byte tile map (0x30..0xFF, 16 x 13), all 0x00 (empty) at start."""
 
     kind = "mock"
 

@@ -30,7 +30,7 @@ DIRECTION_TO_BYTE: dict[str, str] = {
 }
 BYTE_TO_DIRECTION: dict[str, str] = {v: k for k, v in DIRECTION_TO_BYTE.items()}
 # Selectable direction-byte encodings (static tables). grid8 = 8x8 board (pos = y*8 + x);
-# tile16 = the GPU tile-map Snake (programs/snake.asm: 16 x 8 tiles, one tile down = +0x10).
+# tile16 = the GPU tile-map Snake (programs/snake.asm: 16 x 13 tiles, one tile down = +0x10).
 ENCODINGS: dict[str, dict[str, str]] = {
     "grid8": DIRECTION_TO_BYTE,
     "tile16": {"RIGHT": "0x01", "LEFT": "0xFF", "DOWN": "0x10", "UP": "0xF0"},

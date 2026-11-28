@@ -21,14 +21,14 @@ The Sheet trails the GPU by about a second. That keeps the CPU's path free of Go
 | Tab | Contents |
 |---|---|
 | `commands` | `seq \| op \| args \| status \| issued_ms \| done_ms \| note`. A log: every command the CPU sent is appended with its status (`done` or `error: …`) at the next publish. A row typed in by hand with status `queued` is run within about 5 s and marked. |
-| `vram` | 64 × 24 cells, 16 px square, with no gridlines. Each cell's background colour is a pixel, from the 16-colour CGA palette. |
-| `tiles` | 16 × 8 cells: the tile map, one tile byte per cell as hex text (`0x04`). Written at start-up and at every publish after a tile command, always from the GPU's tile memory. The CPU's `ASYNC` VRAM reads come from this tab. |
+| `vram` | 64 × 52 cells, 16 px square, with no gridlines. Each cell's background colour is a pixel, from the 16-colour CGA palette. |
+| `tiles` | 16 × 13 cells: the tile map, one tile byte per cell as hex text (`0x04`). Written at start-up and at every publish after a tile command, always from the GPU's tile memory. The CPU's `ASYNC` VRAM reads come from this tab. |
 
 Google allows about 60 reads and 60 writes a minute per user, so the service makes at most about one request a second. Each publish (every `--poll-s`, default 1 s, only if something changed) writes the new log rows, the VRAM repaint and the tile map in a single `batchUpdate`. Every 5 s one read picks up hand-typed rows. Each `ASYNC` `POST /vram/read` is one more read.
 
 ## Tile map (memory-mapped VRAM for the CPU)
 
-- **CPU addresses 0x80..0xFF** are 128 tile bytes: 16 columns × 8 rows of 4 × 3-pixel tiles, covering the whole 64 × 24 screen.
+- **CPU addresses 0x30..0xFF** are 208 tile bytes: 16 columns × 13 rows of square 4 × 4-pixel tiles, covering the whole 64 × 52 screen.
 - **Address → tile:** high nibble `8..F` = row 0..7, low nibble = column 0..F. So moving one tile is ±`0x01` (left/right) or ±`0x10` (up/down).
 - **`TILE addr v`** stores the byte in tile memory and paints the tile in that byte's colour. **`TFILL addr w h v`** does the same for a `w × h` block of tiles from `addr`, clipped at the map's right and bottom edges (no wrap).
 - Painting follows the buffering mode like every other draw (`SYNC`: visible after `FLIP`). Tile memory itself changes at once. `CLEAR` and text scrolling don't change tile memory.
@@ -62,9 +62,9 @@ Google allows about 60 reads and 60 writes a minute per user, so the service mak
 | `COLOR` | 0x08 | colour | foreground colour for `PUTC`/`PUTN` (default 14, yellow) |
 | `CURSOR` | 0x09 | x, y | move the text cursor (in pixels) |
 | `FLIP` | 0x0A | – | present the back buffer (double buffering) |
-| `TILE` | 0x0B | addr, value | store a tile byte (addr 0x80..0xFF) and paint the tile |
+| `TILE` | 0x0B | addr, value | store a tile byte (addr 0x30..0xFF) and paint the tile |
 | `TFILL` | 0x0C | addr, w, h, value | fill a `w × h` block of tiles from `addr`, clipped at the edges |
-| `TDUMP` | 0x0D | – | read back the 128 tile bytes (UART only) |
+| `TDUMP` | 0x0D | – | read back the 208 tile bytes (UART only) |
 | `SETMODE` | 0x0E | 1 = double, 0 = single | set by `sync_mode` (UART only) |
 | `DUMP` | 0x0F | – | read back the framebuffer (UART only) |
 
@@ -83,7 +83,7 @@ Out-of-sync behaviour:
 - **200 reply:** the canonical frame with `src: "GPU_SHEETS"`, `error: null`, `replay` (true unless an FPGA is attached), and `gpu: {seq, row, status, frames, sheet_url}` (`row` is null: the log row is written at the next publish).
 - **Errors:**
   - `400 INVALID_COMMAND`: an unknown op or a value that isn't a byte.
-  - `400 BAD_ADDRESS`: a `TILE`/`TFILL` address outside 0x80..0xFF.
+  - `400 BAD_ADDRESS`: a `TILE`/`TFILL` address outside 0x30..0xFF.
   - `502 GPU_ERROR`: the GPU rejected the command.
 
 The CPU writes a tile with `{"op": "TILE", "args": ["0x95", "0x04"]}`.
@@ -96,7 +96,7 @@ The CPU writes a tile with `{"op": "TILE", "args": ["0x95", "0x04"]}`.
 - **`SYNC`:** reads the GPU's tile memory, so it always sees every earlier write. No Sheets request.
 - **`ASYNC`:** reads the Sheet's `tiles` cell. A write that hasn't been published yet isn't there, so the read can return the old byte (a real stale read), and a hand edit shows up.
 - **Errors:**
-  - `400 BAD_ADDRESS`: `addr` outside 0x80..0xFF.
+  - `400 BAD_ADDRESS`: `addr` outside 0x30..0xFF.
   - `502 BAD_TILE`: the cell doesn't hold a byte (someone typed something else into it).
   - `502 SHEETS_ERROR`: the Sheets API failed (`ASYNC` only).
 
@@ -116,11 +116,11 @@ The CPU writes a tile with `{"op": "TILE", "args": ["0x95", "0x04"]}`.
 ```
 Unused arguments are 0. Arguments are in the order shown in the table above.
 
-**Ack, FPGA to host, 3 bytes:** `0x5A opcode status`. Status `0` = OK, `1` = unknown opcode, `2` = bad checksum, `3` = tile address not in 0x80..0xFF. The host waits up to 2 s.
+**Ack, FPGA to host, 3 bytes:** `0x5A opcode status`. Status `0` = OK, `1` = unknown opcode, `2` = bad checksum, `3` = tile address not in 0x30..0xFF. The host waits up to 2 s.
 
-**`DUMP` (0x0F):** after the command frame, the FPGA sends `64 × 24 / 2 = 768` bytes, row by row with two pixels per byte (high nibble first, each a palette index 0–15). There is no ack for `DUMP`.
+**`DUMP` (0x0F):** after the command frame, the FPGA sends `64 × 52 / 2 = 1664` bytes, row by row with two pixels per byte (high nibble first, each a palette index 0–15). There is no ack for `DUMP`.
 
-**`TDUMP` (0x0D):** after the command frame, the FPGA sends the 128 tile bytes in address order (0x80 first). There is no ack for `TDUMP`.
+**`TDUMP` (0x0D):** after the command frame, the FPGA sends the 208 tile bytes in address order (0x30 first). There is no ack for `TDUMP`.
 
 **Hardware to build:**
 - a UART receiver, frame checker and command decoder
@@ -129,7 +129,7 @@ Unused arguments are 0. Arguments are in the order shown in the table above.
 - two 64×24×4-bit framebuffers (front and back) in block RAM
 - a line unit using Bresenham's algorithm
 - a text cursor with scrolling
-- a 128-byte tile memory and a 256-entry tile colour ROM; `TILE`/`TFILL` paint through the rectangle unit
+- a 208-byte tile memory and a 256-entry tile colour ROM; `TILE`/`TFILL` paint through the rectangle unit
 - optional: a VGA/HDMI scan-out of the front buffer
 
 `GpuEmulator` in `gpu.py` is the reference behaviour: the FPGA should produce the same framebuffer for the same commands.

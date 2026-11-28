@@ -53,7 +53,7 @@ It fits the theme on three levels:
 | 0x21 | output port | Strava (MMIO) | W |
 | 0x22 | disk sector | Lichess (MMIO) | R/W |
 | 0x23 | disk data | Lichess (MMIO) | R/W |
-| 0x80 – 0xFF | VRAM: the tile map, 16 × 8 tiles (row = high nibble − 8, column = low nibble) | GPU: Google Sheets + FPGA (MMIO) | R/W |
+| 0x30 – 0xFF | VRAM: the tile map, 16 × 13 tiles (row = high nibble − 3, column = low nibble) | GPU: Google Sheets + FPGA (MMIO) | R/W |
 
 ### Instruction Set
 

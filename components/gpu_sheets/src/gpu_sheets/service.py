@@ -26,7 +26,7 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .gpu import HEIGHT, NTILES, OPS, PALETTE, TILE_OPS, WIDTH, FpgaGpu, GpuEmulator, GpuError
+from .gpu import HEIGHT, NTILES, OPS, PALETTE, TILE_BASE, TILE_OPS, WIDTH, FpgaGpu, GpuEmulator, GpuError
 from .sheets import HEX, TILE_A1, TILE_INDEX, GoogleSheet, MemorySheet, SheetError
 
 STATIC = Path(__file__).with_name("static")
@@ -35,7 +35,7 @@ HEX_TO_BYTE.update({k.lower(): v for k, v in list(HEX_TO_BYTE.items())})
 
 
 class BadAddress(ValueError):
-    """A tile address outside 0x80..0xFF."""
+    """A tile address outside the tile map (TILE_BASE..0xFF)."""
 
 
 class BadTile(ValueError):
@@ -105,7 +105,7 @@ class GpuService:
         if op not in OPS:
             raise ValueError(f"unknown op {op!r}; known: {', '.join(OPS)}")
         if op in TILE_OPS and (not args or args[0] not in TILE_INDEX):
-            raise BadAddress(f"{op} needs a tile address in 0x80..0xFF, got {args[:1]}")
+            raise BadAddress(f"{op} needs a tile address in {TILE_BASE:#04x}..0xFF, got {args[:1]}")
         with self._lock:
             self.seq += 1
             seq = self.seq
@@ -123,7 +123,7 @@ class GpuService:
         """SYNC: the GPU's tile memory, current. ASYNC: the Sheet's tiles tab, which lags by up
         to a publish and shows hand edits (a real stale read)."""
         if addr not in TILE_INDEX:
-            raise BadAddress(f"tile address {addr:#04x} is not in 0x80..0xFF")
+            raise BadAddress(f"tile address {addr:#04x} is not in {TILE_BASE:#04x}..0xFF")
         if sync_mode == "SYNC":
             with self._lock:
                 return self.tiles_live[TILE_INDEX[addr]]
