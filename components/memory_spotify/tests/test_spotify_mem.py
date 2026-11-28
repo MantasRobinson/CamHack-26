@@ -608,3 +608,106 @@ def test_live_read_byte_uses_targeted_offset_and_limit_2():
         assert body["tracks"] == [SPOTIFY_LUT[0xA], SPOTIFY_LUT[0x5]]
         assert seen_queries == [("/v1/playlists/mock_ram_id/items", {"limit": "2", "offset": "28"})]
 
+
+def test_isa_v1_split_endpoints_and_instruction_indexed_fetch():
+    with _make_client(memory_layout="split") as client:
+        words = [
+            ["0x10", "0x00"],  # LDI R0, 0x00
+            ["0x11", "0x05"],  # LDI R1, 0x05
+            ["0x60", "0x01"],  # ADD R0, R1
+            ["0xF0", "0x00"],  # HLT
+        ]
+        load_res = client.post("/rom/load", json={"words": words})
+        assert load_res.status_code == 200
+        assert load_res.json()["ok"] is True
+        assert load_res.json()["words_loaded"] == 4
+
+        # Fetch by hex instruction index (k -> tracks 4k..4k+3)
+        f0 = client.get("/fetch/0x00").json()
+        assert f0["word"] == ["0x10", "0x00"]
+        f2 = client.get("/fetch/0x02").json()
+        assert f2["word"] == ["0x60", "0x01"]
+
+        # Write & read RAM via ISA v1 POST endpoints
+        w = client.post("/mem/write", json={"addr": "0x04", "data": "0x02", "sync_mode": "SYNC"})
+        assert w.status_code == 200
+        assert w.json()["data"] == "0x02"
+        r = client.post("/mem/read", json={"addr": "0x04", "sync_mode": "SYNC"})
+        assert r.status_code == 200
+        assert r.json()["data"] == "0x02"
+
+        # Bulk 32-byte RAM readout
+        ram = client.get("/mem/ram").json()
+        assert len(ram["ram"]) == 32
+        assert ram["ram"][4] == "0x02"
+
+        # /mem/reset zeroes RAM without wiping ROM in split layout
+        rst = client.post("/mem/reset")
+        assert rst.status_code == 200
+        assert client.post("/mem/read", json={"addr": "0x04"}).json()["data"] == "0x00"
+        assert client.get("/fetch/0x02").json()["word"] == ["0x60", "0x01"]
+
+
+def test_live_quota_optimizations_for_rom_fetch_and_sync_ram():
+    spotify_calls: list[tuple[str, str]] = []
+    zero_uri = SPOTIFY_LUT[0]
+    playlists: dict[str, list[str]] = {
+        "mock_ram_id": [zero_uri] * 96,
+        "mock_rom_id": [zero_uri] * 96,
+    }
+    snaps = {"mock_ram_id": 1, "mock_rom_id": 1}
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "accounts.spotify.com":
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 3600})
+        if request.url.host == "api.spotify.com":
+            spotify_calls.append((request.method, request.url.path))
+            parts = request.url.path.strip("/").split("/")
+            if len(parts) >= 3 and parts[0] == "v1" and parts[1] == "playlists":
+                pid = parts[2]
+                if len(parts) == 4 and parts[3] == "items" and request.method == "PUT":
+                    playlists[pid] = list(json.loads(request.content.decode("utf-8"))["uris"])
+                    snaps[pid] += 1
+                    return httpx.Response(200, json={"snapshot_id": f"snap-{snaps[pid]}"})
+                if len(parts) == 4 and parts[3] == "items" and request.method == "GET":
+                    offset = int(request.url.params.get("offset", "0"))
+                    limit = int(request.url.params.get("limit", "100"))
+                    sliced = playlists[pid][offset : offset + limit]
+                    # Omit snapshot_id on targeted reads to verify SYNC skips extra GET /playlists/{id}
+                    return httpx.Response(200, json={"items": [{"item": {"uri": u}} for u in sliced]})
+                if len(parts) == 3 and request.method == "GET":
+                    return httpx.Response(200, json={"snapshot_id": f"snap-{snaps[pid]}"})
+        return httpx.Response(404)
+
+    async_client = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    with _make_client(memory_layout="split", mock_mode=False, http_client=async_client) as client:
+        words = [["0x10", "0x00"], ["0x11", "0x05"], ["0x60", "0x01"], ["0xF0", "0x00"]]
+        assert client.post("/rom/load", json={"words": words}).status_code == 200
+        calls_after_rom = len(spotify_calls)
+
+        # Repeated ROM fetches use 0 Spotify API calls in split layout
+        assert client.get("/fetch/0x00").json()["word"] == ["0x10", "0x00"]
+        assert client.get("/fetch/0x02").json()["word"] == ["0x60", "0x01"]
+        assert client.get("/fetch/0x03").json()["word"] == ["0xF0", "0x00"]
+        assert len(spotify_calls) == calls_after_rom
+
+        # /mem/reset seeds RAM cache -> subsequent SYNC write skips pre-write full-bank GET
+        assert client.post("/mem/reset").status_code == 200
+        calls_before_write = len(spotify_calls)
+        assert client.post("/mem/write", json={"addr": "0x04", "data": "0x02", "sync_mode": "SYNC"}).status_code == 200
+        # 1 PUT + 1 snapshot_id barrier poll (no pre-write GET /items)
+        assert len(spotify_calls) - calls_before_write == 2
+
+        # Bulk SYNC /mem/ram uses 0 Spotify API calls
+        calls_before_ram = len(spotify_calls)
+        ram = client.get("/mem/ram?sync_mode=SYNC").json()["ram"]
+        assert len(ram) == 32 and ram[4] == "0x02"
+        assert len(spotify_calls) == calls_before_ram
+
+        # Targeted SYNC read skips fallback GET /playlists/{id} when /items omits snapshot_id
+        calls_before_read = len(spotify_calls)
+        assert client.post("/mem/read", json={"addr": "0x04", "sync_mode": "SYNC"}).json()["data"] == "0x02"
+        assert len(spotify_calls) - calls_before_read == 1
+
+
+
