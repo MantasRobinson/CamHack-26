@@ -124,7 +124,7 @@ running as mocks (e.g. `["memory", "disk", "input"]`), so mock data is never mis
 | `hazard` | `{cycle_ids: [int], kind: "overlap"\|"pc_race", pc}` |
 | `halt`   | `{cycle_id, reason}` |
 | `error`  | `{code, message, cycle_id}` |
-| `control`| `{action, health}` after every `POST /control` |
+| `control`| `{action, health}` after every successful `POST /control` |
 
 - `cycle_id` in `tick` is the clock's counter; in all other messages it is the CU's `cu_cycle_id`.
 - `micro.status` `"skipped"` is a guarded line (e.g. the DSK mode not selected).
@@ -144,9 +144,17 @@ Error codes (in `error` messages and `POST /control` errors):
 | `ALU_ERROR`      | the ALU returned an error (its code is in the message); no value is used |
 | `SUBSYSTEM_DOWN` | an adapter could not reach its component |
 | `CALENDAR_ERROR` | Calendar API failure after backoff |
-| `NO_PROGRAM`     | unknown program name |
+| `NO_PROGRAM`     | unknown program name (HTTP 404) |
+| `HALTED`         | `run` while halted: `reset` or `load` first (HTTP 409) |
+| `BAD_REQUEST`    | unknown action or sync mode (HTTP 422) |
+| `INTERNAL`       | a bug in the CU; the message has the exception |
 
 An error aborts the cycle (nothing after the failing micro-op runs) and pauses the machine.
+
+## `POST /mock/input` (mock input only)
+
+`{"data": "0x2A"}` stores a byte in the mock input latch and raises IRQ, standing in for chat or
+the barcode scanner. 422 when input is live.
 
 ## Calendar layout
 
@@ -172,8 +180,9 @@ Per instruction: 1 decode read, 1 IR patch, 1 trace insert, 1 trace patch.
   4k..4k+3), `POST /mem/read {addr}` → `{data}`, `POST /mem/write {addr, data}`,
   `POST /mem/reset` (RAM 0x00..0x1F to 0x00), `POST /rom/load {"words": [[b0, b1], ...]}`,
   all in canonical bus frames.
-- **Disk (`disk_lichess`)**: no service exists yet (`chessdisk/` is a library); mocked. Needed:
-  `POST /disk/read {addr: sector}` → `{data}` and `POST /disk/write {addr: sector, data}`.
+- **Disk (`disk_lichess`)**: no service exists yet (`chessdisk/` is a library); mocked. Needed
+  (the sector register lives in the device): `GET /disk/sector` and `GET /disk/data` → `{data}`,
+  `POST /disk/sector {data}` and `POST /disk/data {data}` (canonical frames, `addr` 0x22 / 0x23).
 - **Input**: no service exists yet (`chatinput/` is a library); mocked. Needed:
   `GET /latch` → `{"data", "ready": bool}` (ready = IRQ) and `POST /latch/read` (consumes it).
 - **Output (`output_strava`)**: live, `POST /render` on 8006; works with `serve --dry-run`.
