@@ -9,6 +9,7 @@ import sys
 from collections.abc import Iterator
 
 from .clock import DEFAULT_USER_AGENT, WikiClock, iter_recent_changes
+from .dispatcher import VALID_TRIGGERS, WebhookDispatcher
 from .web import serve_ui
 
 
@@ -52,6 +53,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default="127.0.0.1", help="bind address for --ui (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8765, help="port for --ui (default: 8765)")
     parser.add_argument("--no-open", action="store_true", help="do not auto-open browser when running --ui")
+    parser.add_argument("--webhook", default=None, help="POST clock edges as JSON to this webhook URL (e.g. n8n)")
+    parser.add_argument(
+        "--trigger",
+        choices=VALID_TRIGGERS,
+        default="both",
+        help="edges that fire the webhook (default: both)",
+    )
+    parser.add_argument(
+        "--webhook-timeout",
+        type=float,
+        default=30.0,
+        help="HTTP timeout in seconds for webhook POSTs (default: 30)",
+    )
+    parser.add_argument("--paused", action="store_true", help="start --ui paused for manual stepping")
     parser.add_argument(
         "--user-agent",
         default=os.environ.get("WIKICLOCK_USER_AGENT", DEFAULT_USER_AGENT),
@@ -78,22 +93,41 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(str(exc))
 
     if args.ui:
-        serve_ui(
-            clock=clock,
-            host=args.host,
-            port=args.port,
-            demo=args.demo,
-            user_agent=args.user_agent,
-            since=args.since,
-            open_browser=not args.no_open,
-        )
+        try:
+            serve_ui(
+                clock=clock,
+                host=args.host,
+                port=args.port,
+                demo=args.demo,
+                user_agent=args.user_agent,
+                since=args.since,
+                open_browser=not args.no_open,
+                webhook_url=args.webhook,
+                trigger=args.trigger,
+                webhook_timeout=args.webhook_timeout,
+                start_paused=args.paused,
+            )
+        except ValueError as exc:
+            sys.exit(str(exc))
         return
+
+    dispatcher: WebhookDispatcher | None = None
+    if args.webhook is not None and args.webhook.strip():
+        try:
+            dispatcher = WebhookDispatcher(
+                url=args.webhook,
+                trigger=args.trigger,
+                timeout=args.webhook_timeout,
+            )
+        except ValueError as exc:
+            sys.exit(str(exc))
 
     source_desc = "offline demo" if args.demo else f"live ({args.wiki})"
     ns_desc = "all" if clock.namespace is None else str(clock.namespace)
+    wh_desc = f" | webhook={dispatcher.url} ({dispatcher.trigger})" if dispatcher else ""
     print(
         f"wikiclock started [{source_desc}] | divider={clock.divider} | "
-        f"ns={ns_desc} | bots={'on' if clock.include_bots else 'off'} | min_delta={clock.min_delta}B",
+        f"ns={ns_desc} | bots={'on' if clock.include_bots else 'off'} | min_delta={clock.min_delta}B{wh_desc}",
         file=sys.stderr,
         flush=True,
     )
@@ -109,20 +143,43 @@ def main(argv: list[str] | None = None) -> None:
     else:
         events = ((ev, None) for ev in iter_recent_changes(user_agent=args.user_agent, since=args.since, on_error=on_error))
 
+    interrupted = False
     try:
         for event, fake_now in events:
             tick = clock.process(event, now=fake_now)
             if tick is None:
                 continue
             last_freq_hz = tick.freq_hz
-            out = json.dumps(tick.to_dict(), ensure_ascii=False) if args.json else tick.format_line()
+            tick_dict = tick.to_dict()
+            if dispatcher is not None:
+                res = dispatcher.submit(tick_dict)
+                out = (
+                    json.dumps({**tick_dict, **res}, ensure_ascii=False)
+                    if args.json
+                    else f"{tick.format_line()} | CU:{res['dispatch'].upper()}"
+                )
+            else:
+                out = json.dumps(tick_dict, ensure_ascii=False) if args.json else tick.format_line()
             print(out, flush=True)
             if args.count is not None and clock.ticks >= args.count:
                 break
     except KeyboardInterrupt:
-        freq_str = f"{last_freq_hz:.3f} Hz" if last_freq_hz is not None else "n/a"
-        print(
-            f"wikiclock stopped | ticks={clock.ticks} | cycles={clock.cycle} | last_freq={freq_str}",
-            file=sys.stderr,
-            flush=True,
-        )
+        interrupted = True
+    finally:
+        if dispatcher is not None:
+            dispatcher.wait_idle(timeout=min(args.webhook_timeout, 5.0))
+            wh_snap = dispatcher.snapshot()
+            dispatcher.close()
+            print(
+                f"webhook summary | dispatched={wh_snap['dispatched']} | "
+                f"clock_slips={wh_snap['clock_slips']} | errors={wh_snap['errors']}",
+                file=sys.stderr,
+                flush=True,
+            )
+        if interrupted:
+            freq_str = f"{last_freq_hz:.3f} Hz" if last_freq_hz is not None else "n/a"
+            print(
+                f"wikiclock stopped | ticks={clock.ticks} | cycles={clock.cycle} | last_freq={freq_str}",
+                file=sys.stderr,
+                flush=True,
+            )

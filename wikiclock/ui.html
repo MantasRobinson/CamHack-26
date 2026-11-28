@@ -44,8 +44,8 @@
       margin: 0 auto;
       padding: 14px 18px 18px;
       display: grid;
-      grid-template-rows: auto auto minmax(310px, 1.35fr) minmax(220px, 0.9fr);
-      gap: 12px;
+      grid-template-rows: auto auto auto minmax(290px, 1.35fr) minmax(210px, 0.9fr);
+      gap: 10px;
     }
 
     /* Top Stage Bar */
@@ -189,6 +189,129 @@
       background: rgba(245, 185, 66, 0.16);
       border-color: var(--amber);
       color: var(--amber);
+    }
+
+    button.btn-toggle.paused-active {
+      background: rgba(255, 107, 74, 0.16);
+      border-color: var(--coral);
+      color: var(--coral);
+    }
+
+    /* Control Unit / Webhook Strip */
+    .cu-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+
+    .cu-left, .cu-right {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .cu-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .cu-metric strong {
+      color: var(--text);
+      font-weight: 700;
+    }
+
+    .cu-metric.slip-alert strong {
+      color: var(--amber);
+      text-shadow: 0 0 10px rgba(245, 185, 66, 0.35);
+    }
+
+    .cu-metric.err-alert strong {
+      color: var(--coral);
+    }
+
+    .pill.idle .dot {
+      background: #64748b;
+      box-shadow: none;
+      animation: none;
+    }
+
+    .pill.busy {
+      border-color: rgba(245, 185, 66, 0.6);
+      color: var(--amber);
+    }
+
+    .pill.busy .dot {
+      background: var(--amber);
+      box-shadow: 0 0 10px var(--amber);
+    }
+
+    input.cu-input {
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--text);
+      background: #0a101a;
+      border: 1px solid var(--border-hi);
+      border-radius: 6px;
+      padding: 5px 9px;
+      width: 285px;
+      max-width: 100%;
+      outline: none;
+    }
+
+    input.cu-input:focus {
+      border-color: var(--cyan);
+    }
+
+    .dispatch-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      margin-right: 7px;
+      border-radius: 4px;
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      vertical-align: middle;
+    }
+
+    .dispatch-badge.sent {
+      background: var(--cyan-dim);
+      color: var(--cyan);
+      border: 1px solid rgba(0, 240, 181, 0.4);
+    }
+
+    .dispatch-badge.slipped {
+      background: rgba(245, 185, 66, 0.16);
+      color: var(--amber);
+      border: 1px solid rgba(245, 185, 66, 0.5);
+    }
+
+    .dispatch-badge.skipped {
+      background: rgba(127, 145, 173, 0.12);
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+
+    .swatch-diamond {
+      width: 8px;
+      height: 8px;
+      border: 2px solid var(--amber);
+      transform: rotate(45deg);
+      display: inline-block;
     }
 
     /* Present mode hides secondary filter controls */
@@ -615,11 +738,40 @@
           </select>
         </div>
 
-        <button id="holdBtn" class="btn-toggle" type="button">HOLD</button>
+        <button id="pauseBtn" class="btn-toggle" type="button">PAUSE CLK</button>
+        <button id="stepBtn" class="btn-toggle" type="button">STEP</button>
+        <button id="resetBtn" class="btn-toggle" type="button">RESET</button>
+        <button id="holdBtn" class="btn-toggle" type="button">HOLD SCOPE</button>
         <button id="audioBtn" class="btn-toggle" type="button">AUDIO OFF</button>
         <button id="presentBtn" class="btn-toggle" type="button">PRESENT</button>
       </div>
     </header>
+
+    <section class="cu-bar">
+      <div class="cu-left">
+        <span id="cuPill" class="pill idle"><span class="dot"></span><span id="cuLabel">CU: DETACHED</span></span>
+        <div class="cu-metrics">
+          <span class="cu-metric">Dispatched: <strong id="cuDispatched">0</strong></span>
+          <span id="cuSlipsWrap" class="cu-metric">Clock Slips: <strong id="cuSlips">0</strong></span>
+          <span class="cu-metric">Latency: <strong id="cuLatency">--</strong></span>
+          <span id="cuErrorWrap" class="cu-metric err-alert" style="display:none;"><strong id="cuErrorText"></strong></span>
+        </div>
+      </div>
+
+      <div class="cu-right secondary-ctrl">
+        <input id="webhookInput" class="cu-input" type="url" placeholder="http://127.0.0.1:5678/webhook/oos-clock" aria-label="Control Unit webhook URL" />
+        <div class="ctrl-group">
+          <label for="triggerSelect">Trigger</label>
+          <select id="triggerSelect">
+            <option value="both">both</option>
+            <option value="rising">rising</option>
+            <option value="falling">falling</option>
+          </select>
+        </div>
+        <button id="connectCuBtn" class="btn-toggle" type="button">CONNECT</button>
+        <button id="detachCuBtn" class="btn-toggle" type="button">DETACH</button>
+      </div>
+    </section>
 
     <section class="telemetry">
       <div class="card">
@@ -678,6 +830,7 @@
           <span class="legend-item"><span class="swatch" style="background:var(--coral);"></span>CLK = 0 (-bytes falling)</span>
           <span class="legend-item"><span class="swatch dashed"></span>Ideal Quartz Ref (avg Hz)</span>
           <span class="legend-item"><span class="swatch" style="background:#546e91;"></span>Ignored same-polarity edit</span>
+          <span class="legend-item"><span class="swatch-diamond"></span>Clock slip (CU busy)</span>
         </div>
       </div>
       <div class="canvas-wrap">
@@ -718,6 +871,8 @@
     (() => {
       const store = {
         mode: "live",
+        paused: false,
+        haltedByCu: false,
         serverOffset: 0,
         windowSec: 60,
         hold: false,
@@ -727,6 +882,19 @@
         editsSeen: 0,
         config: { divider: 1, wiki: "enwiki", namespace: 0, include_bots: false, min_delta: 1 },
         state: { level: 0, cycle: 0, ticks: 0, edge_hits: 0, last_freq_hz: null, last_tick_ts: null },
+        webhook: {
+          url: null,
+          trigger: "both",
+          timeout: 30,
+          busy: false,
+          in_flight: null,
+          dispatched: 0,
+          clock_slips: 0,
+          errors: 0,
+          last_status: null,
+          last_latency_ms: null,
+          last_error: null,
+        },
         ticks: [],
         pulses: [],
       };
@@ -740,9 +908,24 @@
         dividerSelect: document.getElementById("dividerSelect"),
         minDeltaSelect: document.getElementById("minDeltaSelect"),
         windowSelect: document.getElementById("windowSelect"),
+        pauseBtn: document.getElementById("pauseBtn"),
+        stepBtn: document.getElementById("stepBtn"),
+        resetBtn: document.getElementById("resetBtn"),
         holdBtn: document.getElementById("holdBtn"),
         audioBtn: document.getElementById("audioBtn"),
         presentBtn: document.getElementById("presentBtn"),
+        cuPill: document.getElementById("cuPill"),
+        cuLabel: document.getElementById("cuLabel"),
+        cuDispatched: document.getElementById("cuDispatched"),
+        cuSlipsWrap: document.getElementById("cuSlipsWrap"),
+        cuSlips: document.getElementById("cuSlips"),
+        cuLatency: document.getElementById("cuLatency"),
+        cuErrorWrap: document.getElementById("cuErrorWrap"),
+        cuErrorText: document.getElementById("cuErrorText"),
+        webhookInput: document.getElementById("webhookInput"),
+        triggerSelect: document.getElementById("triggerSelect"),
+        connectCuBtn: document.getElementById("connectCuBtn"),
+        detachCuBtn: document.getElementById("detachCuBtn"),
         edgeBadge: document.getElementById("edgeBadge"),
         levelValue: document.getElementById("levelValue"),
         dividerStatus: document.getElementById("dividerStatus"),
@@ -837,13 +1020,15 @@
       }
 
       function setModeBadge(connected, errText) {
-        el.modePill.classList.toggle("demo", store.mode === "demo");
-        el.modeLabel.textContent = connected
-          ? store.mode === "demo"
-            ? "DEMO STREAM"
-            : "LIVE STREAM"
-          : "RECONNECTING";
-        el.modePill.classList.toggle("error", !connected);
+        el.modePill.classList.toggle("demo", store.mode === "demo" && !store.paused);
+        if (!connected) {
+          el.modeLabel.textContent = "RECONNECTING";
+        } else if (store.paused) {
+          el.modeLabel.textContent = store.haltedByCu ? "HALTED BY CU" : "CLOCK PAUSED";
+        } else {
+          el.modeLabel.textContent = store.mode === "demo" ? "DEMO STREAM" : "LIVE STREAM";
+        }
+        el.modePill.classList.toggle("error", !connected || store.haltedByCu);
 
         if (errText) {
           el.statusMsg.style.display = "inline-flex";
@@ -872,6 +1057,65 @@
         ensureOption(el.wikiSelect, store.config.wiki, store.config.wiki);
         ensureOption(el.dividerSelect, store.config.divider, `÷${store.config.divider}`);
         ensureOption(el.minDeltaSelect, store.config.min_delta, `${store.config.min_delta}B`);
+      }
+
+      function syncControlUI() {
+        el.pauseBtn.classList.toggle("paused-active", store.paused);
+        if (store.haltedByCu) {
+          el.pauseBtn.textContent = "RESUME CLK (HALTED)";
+        } else {
+          el.pauseBtn.textContent = store.paused ? "RESUME CLK" : "PAUSE CLK";
+        }
+        el.modeLabel.textContent = store.paused
+          ? store.haltedByCu
+            ? "HALTED BY CU"
+            : "CLOCK PAUSED"
+          : store.mode === "demo"
+          ? "DEMO STREAM"
+          : "LIVE STREAM";
+      }
+
+      function syncWebhookUI() {
+        const wh = store.webhook || {};
+        const attached = Boolean(wh.url);
+
+        el.cuPill.classList.remove("idle", "busy", "error");
+        if (!attached) {
+          el.cuPill.classList.add("idle");
+          el.cuLabel.textContent = "CU: DETACHED";
+        } else if (wh.busy) {
+          el.cuPill.classList.add("busy");
+          const cyc = wh.in_flight && wh.in_flight.cycle != null
+            ? `#${String(wh.in_flight.cycle).padStart(4, "0")}`
+            : "...";
+          el.cuLabel.textContent = `CU: BUSY · ${cyc}`;
+        } else if (wh.last_error) {
+          el.cuPill.classList.add("error");
+          el.cuLabel.textContent = "CU: ERROR";
+        } else {
+          el.cuLabel.textContent = `CU: READY (${wh.trigger || "both"})`;
+        }
+
+        el.cuDispatched.textContent = String(wh.dispatched || 0);
+        const slips = wh.clock_slips || 0;
+        el.cuSlips.textContent = String(slips);
+        el.cuSlipsWrap.classList.toggle("slip-alert", slips > 0);
+        el.cuLatency.textContent =
+          wh.last_latency_ms !== null && wh.last_latency_ms !== undefined
+            ? `${Math.round(wh.last_latency_ms)} ms`
+            : "--";
+
+        if (wh.last_error) {
+          el.cuErrorWrap.style.display = "inline";
+          el.cuErrorText.textContent = wh.last_error;
+        } else {
+          el.cuErrorWrap.style.display = "none";
+        }
+
+        if (document.activeElement !== el.webhookInput) {
+          el.webhookInput.value = wh.url || "";
+        }
+        ensureOption(el.triggerSelect, wh.trigger || "both", wh.trigger || "both");
       }
 
       function updateTelemetry() {
@@ -983,6 +1227,17 @@
 
         const articleWrap = document.createElement("div");
         articleWrap.className = "feed-article";
+        if (tick.dispatch && tick.dispatch !== "none") {
+          const dBadge = document.createElement("span");
+          dBadge.className = `dispatch-badge ${tick.dispatch}`;
+          dBadge.textContent =
+            tick.dispatch === "sent"
+              ? "SENT"
+              : tick.dispatch === "slipped"
+              ? "SLIP"
+              : "SKIP";
+          articleWrap.appendChild(dBadge);
+        }
         const safeUrl = typeof tick.url === "string" && (tick.url.startsWith("https://") || tick.url.startsWith("http://"));
         if (safeUrl) {
           const link = document.createElement("a");
@@ -1311,6 +1566,29 @@
           }
         }
 
+        // Draw amber diamond markers on any slipped clock edges (CU busy)
+        for (const tk of visibleTicks) {
+          if (!tk.slipped) continue;
+          const sx = timeToX(tk.timestamp);
+          const sy = tk.level === 1 ? waveTop : waveBot;
+          scopeCtx.save();
+          scopeCtx.strokeStyle = "#f5b942";
+          scopeCtx.lineWidth = 2;
+          scopeCtx.beginPath();
+          scopeCtx.moveTo(sx, sy - 8);
+          scopeCtx.lineTo(sx + 8, sy);
+          scopeCtx.lineTo(sx, sy + 8);
+          scopeCtx.lineTo(sx - 8, sy);
+          scopeCtx.closePath();
+          scopeCtx.stroke();
+          scopeCtx.fillStyle = "#f5b942";
+          scopeCtx.font = `10px ${getComputedStyle(document.body).getPropertyValue("--mono")}`;
+          scopeCtx.textAlign = "center";
+          scopeCtx.textBaseline = tk.level === 1 ? "bottom" : "top";
+          scopeCtx.fillText("SLIP", sx, tk.level === 1 ? sy - 10 : sy + 10);
+          scopeCtx.restore();
+        }
+
         // Glowing trigger dots + non-overlapping callouts (newest first)
         const placedBoxes = [];
         const labelCandidateTicks = visibleTicks.slice(-12).reverse();
@@ -1425,8 +1703,26 @@
           const data = await res.json();
           store.config = data.config;
           store.state = data.state;
+          if (data.paused !== undefined) store.paused = Boolean(data.paused);
+          if (data.halted_by_cu !== undefined) store.haltedByCu = Boolean(data.halted_by_cu);
+          if (data.webhook) store.webhook = data.webhook;
+          setModeBadge(true, null);
           syncConfigUI();
+          syncControlUI();
+          syncWebhookUI();
           updateTelemetry();
+        } catch (err) {
+          setModeBadge(false, String(err));
+        }
+      }
+
+      async function postAction(path) {
+        try {
+          const res = await fetch(path, { method: "POST" });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            setModeBadge(true, err.error || `HTTP ${res.status}`);
+          }
         } catch (err) {
           setModeBadge(false, String(err));
         }
@@ -1439,11 +1735,36 @@
         store.windowSec = Number(el.windowSelect.value);
       });
 
+      el.pauseBtn.addEventListener("click", () => {
+        postAction(store.paused ? "/api/resume" : "/api/pause");
+      });
+      el.stepBtn.addEventListener("click", () => postAction("/api/step"));
+      el.resetBtn.addEventListener("click", () => postAction("/api/reset"));
+
+      el.connectCuBtn.addEventListener("click", () => {
+        pushConfig({
+          webhook_url: el.webhookInput.value.trim(),
+          trigger: el.triggerSelect.value,
+        });
+      });
+      el.webhookInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          el.connectCuBtn.click();
+        }
+      });
+      el.detachCuBtn.addEventListener("click", () => {
+        pushConfig({ webhook_url: null });
+      });
+      el.triggerSelect.addEventListener("change", () => {
+        pushConfig({ trigger: el.triggerSelect.value });
+      });
+
       el.holdBtn.addEventListener("click", () => {
         store.hold = !store.hold;
         store.heldAt = store.hold ? serverNow() : null;
         el.holdBtn.classList.toggle("hold-active", store.hold);
-        el.holdBtn.textContent = store.hold ? "RESUME" : "HOLD";
+        el.holdBtn.textContent = store.hold ? "RESUME SCOPE" : "HOLD SCOPE";
         el.holdBanner.classList.toggle("visible", store.hold);
       });
 
@@ -1487,14 +1808,19 @@
       es.addEventListener("init", (ev) => {
         const snap = JSON.parse(ev.data);
         store.mode = snap.mode || "live";
+        store.paused = Boolean(snap.paused);
+        store.haltedByCu = Boolean(snap.halted_by_cu);
         store.serverOffset = snap.server_time - Date.now() / 1000;
         store.editsSeen = snap.edits_seen || 0;
         store.config = snap.config;
         store.state = snap.state;
+        if (snap.webhook) store.webhook = snap.webhook;
         store.ticks = snap.ticks || [];
         store.pulses = snap.pulses || [];
         setModeBadge(true, snap.last_error || null);
         syncConfigUI();
+        syncControlUI();
+        syncWebhookUI();
         updateTelemetry();
         renderFeedFull();
         drawSpread();
@@ -1514,8 +1840,12 @@
 
       es.addEventListener("tick", (ev) => {
         const payload = JSON.parse(ev.data);
-        const { state, ...tick } = payload;
+        const { state, webhook, ...tick } = payload;
         store.state = state;
+        if (webhook) {
+          store.webhook = webhook;
+          syncWebhookUI();
+        }
         store.ticks.push(tick);
         if (store.ticks.length > 220) store.ticks.shift();
         updateTelemetry();
@@ -1529,8 +1859,50 @@
         const data = JSON.parse(ev.data);
         store.config = data.config;
         store.state = data.state;
+        if (data.paused !== undefined) store.paused = Boolean(data.paused);
+        if (data.halted_by_cu !== undefined) store.haltedByCu = Boolean(data.halted_by_cu);
+        if (data.webhook) store.webhook = data.webhook;
         syncConfigUI();
+        syncControlUI();
+        syncWebhookUI();
         updateTelemetry();
+      });
+
+      es.addEventListener("webhook", (ev) => {
+        store.webhook = JSON.parse(ev.data);
+        syncWebhookUI();
+      });
+
+      es.addEventListener("control", (ev) => {
+        const data = JSON.parse(ev.data);
+        store.paused = Boolean(data.paused);
+        store.haltedByCu = Boolean(data.halted_by_cu);
+        if (data.config) store.config = data.config;
+        if (data.state) store.state = data.state;
+        if (data.webhook) store.webhook = data.webhook;
+        setModeBadge(true, null);
+        syncControlUI();
+        syncWebhookUI();
+        updateTelemetry();
+      });
+
+      es.addEventListener("reset", (ev) => {
+        const snap = JSON.parse(ev.data);
+        store.paused = Boolean(snap.paused);
+        store.haltedByCu = Boolean(snap.halted_by_cu);
+        store.editsSeen = snap.edits_seen || 0;
+        store.config = snap.config;
+        store.state = snap.state;
+        if (snap.webhook) store.webhook = snap.webhook;
+        store.ticks = [];
+        store.pulses = [];
+        setModeBadge(true, null);
+        syncConfigUI();
+        syncControlUI();
+        syncWebhookUI();
+        updateTelemetry();
+        renderFeedFull();
+        drawSpread();
       });
 
       es.addEventListener("status", (ev) => {

@@ -86,6 +86,91 @@ class WikiClock:
         self._last_rising_ts: float | None = None
         self._last_freq_hz: float | None = None
 
+    def _emit_edge(
+        self,
+        *,
+        ts: float,
+        delta: int,
+        wiki: str,
+        title: str,
+        user: str,
+        url: str,
+    ) -> ClockTick:
+        dt_s = None if self._last_tick_ts is None else max(0.0, ts - self._last_tick_ts)
+        self._last_tick_ts = ts
+
+        self.level = 1 - self.level
+        self.ticks += 1
+        if self.level == 1:
+            edge = "RISING"
+            self.cycle += 1
+            if self._last_rising_ts is not None:
+                cycle_period = ts - self._last_rising_ts
+                if cycle_period > 0:
+                    self._last_freq_hz = 1.0 / cycle_period
+            self._last_rising_ts = ts
+        else:
+            edge = "FALLING"
+
+        return ClockTick(
+            cycle=self.cycle,
+            level=self.level,
+            edge=edge,
+            timestamp=ts,
+            dt_s=dt_s,
+            freq_hz=self._last_freq_hz,
+            delta=delta,
+            wiki=wiki,
+            title=title,
+            user=user,
+            url=url,
+        )
+
+    def reset(self) -> None:
+        """Reset clock level, counters, and timing history without changing config."""
+        self.level = 0
+        self.cycle = 0
+        self.ticks = 0
+        self._edge_hits = 0
+        self._last_tick_ts = None
+        self._last_rising_ts = None
+        self._last_freq_hz = None
+
+    def step(
+        self,
+        *,
+        now: float | None = None,
+        title: str = "Manual step",
+        user: str = "ControlUnit",
+    ) -> tuple[dict, ClockTick]:
+        """Emit one synthetic clock edge regardless of divider."""
+        self._edge_hits = 0
+        delta = 1 if self.level == 0 else -1
+        ts = time.time() if now is None else now
+        tick = self._emit_edge(
+            ts=ts,
+            delta=delta,
+            wiki="manual",
+            title=title,
+            user=user,
+            url="",
+        )
+        pulse = {
+            "timestamp": ts,
+            "delta": delta,
+            "wiki": "manual",
+            "title": title,
+            "user": user,
+            "url": "",
+            "matched": True,
+            "triggered": True,
+            "edge": tick.edge,
+            "progress": self.divider,
+            "divider": self.divider,
+            "manual": True,
+        }
+        return pulse, tick
+
     def process_with_pulse(
         self, event: dict, *, now: float | None = None
     ) -> tuple[dict | None, ClockTick | None]:
@@ -138,29 +223,8 @@ class WikiClock:
             self._edge_hits += 1
             if self._edge_hits >= self.divider:
                 self._edge_hits = 0
-                dt_s = None if self._last_tick_ts is None else max(0.0, ts - self._last_tick_ts)
-                self._last_tick_ts = ts
-
-                self.level = 1 - self.level
-                self.ticks += 1
-                if self.level == 1:
-                    edge = "RISING"
-                    self.cycle += 1
-                    if self._last_rising_ts is not None:
-                        cycle_period = ts - self._last_rising_ts
-                        if cycle_period > 0:
-                            self._last_freq_hz = 1.0 / cycle_period
-                    self._last_rising_ts = ts
-                else:
-                    edge = "FALLING"
-
-                tick = ClockTick(
-                    cycle=self.cycle,
-                    level=self.level,
-                    edge=edge,
-                    timestamp=ts,
-                    dt_s=dt_s,
-                    freq_hz=self._last_freq_hz,
+                tick = self._emit_edge(
+                    ts=ts,
                     delta=delta,
                     wiki=wiki_name,
                     title=title,

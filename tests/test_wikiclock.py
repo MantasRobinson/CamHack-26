@@ -1,10 +1,11 @@
 import json
 import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 import requests
 
-from wikiclock import ClockHub, WikiClock, cli, iter_sse_events
+from wikiclock import ClockHub, WebhookDispatcher, WikiClock, cli, iter_sse_events
 from wikiclock.web import create_server
 
 
@@ -285,4 +286,190 @@ def test_web_server_html_state_config_and_sse():
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_clock_step_and_reset():
+    clock = WikiClock(divider=5)
+
+    p1, t1 = clock.step(now=10.0)
+    assert t1.edge == "RISING"
+    assert t1.cycle == 1
+    assert t1.level == 1
+    assert p1["manual"] is True
+    assert p1["triggered"] is True
+
+    p2, t2 = clock.step(now=12.5)
+    assert t2.edge == "FALLING"
+    assert t2.cycle == 1
+    assert t2.level == 0
+    assert t2.dt_s == pytest.approx(2.5)
+
+    clock.reset()
+    assert clock.level == 0
+    assert clock.cycle == 0
+    assert clock.ticks == 0
+    assert clock.divider == 5
+
+
+def test_webhook_dispatcher_busy_gating_slips_and_halt():
+    received: list[dict] = []
+    request_started = threading.Event()
+    release_request = threading.Event()
+    halt_called = threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            received.append(body)
+            request_started.set()
+            release_request.wait(timeout=5.0)
+            resp = json.dumps({"halted": True}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    wh_server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    wh_server.daemon_threads = True
+    wh_thread = threading.Thread(target=wh_server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    wh_thread.start()
+    wh_url = f"http://127.0.0.1:{wh_server.server_address[1]}/hook"
+
+    dispatcher = WebhookDispatcher(
+        url=wh_url,
+        trigger="both",
+        timeout=5.0,
+        on_halt=halt_called.set,
+    )
+    try:
+        res1 = dispatcher.submit({"cycle": 1, "edge": "RISING", "delta": 100})
+        assert res1 == {"dispatch": "sent", "slipped": False}
+        assert request_started.wait(timeout=3.0)
+        assert dispatcher.snapshot()["busy"] is True
+
+        res2 = dispatcher.submit({"cycle": 1, "edge": "FALLING", "delta": -50})
+        assert res2 == {"dispatch": "slipped", "slipped": True}
+        assert dispatcher.snapshot()["clock_slips"] == 1
+
+        release_request.set()
+        assert dispatcher.wait_idle(timeout=5.0)
+        assert halt_called.wait(timeout=2.0)
+
+        snap = dispatcher.snapshot()
+        assert snap["dispatched"] == 1
+        assert snap["busy"] is False
+        assert snap["errors"] == 0
+        assert len(received) == 1
+        assert received[0]["source"] == "wikiclock"
+
+        dispatcher.configure(trigger="rising")
+        res3 = dispatcher.submit({"cycle": 2, "edge": "FALLING", "delta": -10})
+        assert res3 == {"dispatch": "skipped", "slipped": False}
+    finally:
+        release_request.set()
+        dispatcher.close()
+        wh_server.shutdown()
+        wh_server.server_close()
+        wh_thread.join(timeout=5)
+
+
+def test_web_server_control_endpoints_and_webhook_integration():
+    received: list[dict] = []
+
+    class FastHookHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            received.append(json.loads(self.rfile.read(length).decode("utf-8")))
+            resp = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+    wh_server = ThreadingHTTPServer(("127.0.0.1", 0), FastHookHandler)
+    wh_server.daemon_threads = True
+    wh_thread = threading.Thread(target=wh_server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    wh_thread.start()
+    wh_url = f"http://127.0.0.1:{wh_server.server_address[1]}/n8n"
+
+    hub = ClockHub(WikiClock(), mode="demo")
+    stop_event = threading.Event()
+    server = create_server(hub, host="127.0.0.1", port=0, stop_event=stop_event)
+    base_url = f"http://127.0.0.1:{server.server_address[1]}"
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    thread.start()
+
+    try:
+        # Invalid webhook URL/trigger rejected with 400.
+        assert requests.post(f"{base_url}/api/config", json={"webhook_url": "ftp://bad"}, timeout=5).status_code == 400
+        assert requests.post(f"{base_url}/api/config", json={"trigger": "invalid"}, timeout=5).status_code == 400
+
+        cfg = requests.post(
+            f"{base_url}/api/config",
+            json={"webhook_url": wh_url, "trigger": "both"},
+            timeout=5,
+        )
+        assert cfg.status_code == 200
+        assert cfg.json()["webhook"]["url"] == wh_url
+
+        # Pause blocks live stream edits from advancing the clock.
+        pause_resp = requests.post(f"{base_url}/api/pause", timeout=5)
+        assert pause_resp.status_code == 200
+        assert pause_resp.json()["paused"] is True
+        assert hub.publish_event(_edit(100, title="PausedIgnored"), now=10.0) == (None, None)
+        assert hub.get_snapshot()["state"]["ticks"] == 0
+
+        # Manual step works even while paused and pushes to webhook.
+        step_resp = requests.post(f"{base_url}/api/step", timeout=5)
+        assert step_resp.status_code == 200
+        assert step_resp.json()["tick"]["edge"] == "RISING"
+        assert hub.dispatcher.wait_idle(timeout=5.0)
+        assert hub.dispatcher.snapshot()["dispatched"] == 1
+        assert len(received) == 1
+        assert received[0]["edge"] == "RISING"
+
+        # Reset clears ticks/stats and emits `reset` on /events.
+        with requests.get(f"{base_url}/events", stream=True, timeout=5) as sse_resp:
+            stream = iter_sse_events(sse_resp.iter_lines(chunk_size=1, decode_unicode=True))
+            ev_init, _, _ = next(stream)
+            assert ev_init == "init"
+
+            reset_resp = requests.post(f"{base_url}/api/reset", timeout=5)
+            assert reset_resp.status_code == 200
+            assert reset_resp.json()["state"]["ticks"] == 0
+            assert reset_resp.json()["webhook"]["dispatched"] == 0
+
+            ev_reset, ev_reset_data, _ = next(stream)
+            assert ev_reset == "reset"
+            assert json.loads(ev_reset_data)["ticks"] == []
+
+        # Resume re-enables live edits.
+        resume_resp = requests.post(f"{base_url}/api/resume", timeout=5)
+        assert resume_resp.status_code == 200
+        assert resume_resp.json()["paused"] is False
+
+        pulse, tick = hub.publish_event(_edit(200, title="ResumedLive"), now=20.0)
+        assert pulse is not None and tick is not None
+        assert tick.edge == "RISING"
+        assert hub.dispatcher.wait_idle(timeout=5.0)
+        assert len(received) == 2
+    finally:
+        stop_event.set()
+        hub.dispatcher.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        wh_server.shutdown()
+        wh_server.server_close()
+        wh_thread.join(timeout=5)
+
 

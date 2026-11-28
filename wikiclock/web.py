@@ -15,6 +15,13 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .clock import DEFAULT_USER_AGENT, ClockTick, WikiClock, iter_recent_changes
+from .dispatcher import (
+    _UNSET,
+    WebhookDispatcher,
+    validate_timeout,
+    validate_trigger,
+    validate_webhook_url,
+)
 
 UI_HTML_PATH = Path(__file__).with_name("ui.html")
 
@@ -43,25 +50,40 @@ _DEMO_ARTICLES = [
 
 
 class ClockHub:
-    """Thread-safe clock state and SSE pub/sub hub."""
+    """Thread-safe clock state, webhook dispatcher bridge, and SSE pub/sub hub."""
 
     def __init__(
         self,
         clock: WikiClock,
         *,
         mode: str = "live",
+        dispatcher: WebhookDispatcher | None = None,
+        paused: bool = False,
         max_ticks: int = 200,
         max_pulses: int = 400,
     ) -> None:
         self._lock = threading.Lock()
         self.clock = clock
         self.mode = mode
+        self.paused = paused
+        self.halted_by_cu = False
         self.started_at = time.time()
         self.edits_seen = 0
         self.ticks: deque[dict] = deque(maxlen=max_ticks)
         self.pulses: deque[dict] = deque(maxlen=max_pulses)
         self.last_error: str | None = None
         self._subscribers: set[queue.Queue[tuple[str, dict]]] = set()
+        self.dispatcher = dispatcher or WebhookDispatcher()
+        self.dispatcher.set_callbacks(
+            on_update=self._on_webhook_update,
+            on_halt=self._on_cu_halt,
+        )
+
+    def _on_webhook_update(self, snap: dict) -> None:
+        self._broadcast("webhook", snap)
+
+    def _on_cu_halt(self) -> None:
+        self.pause(halted=True)
 
     def subscribe(self) -> queue.Queue[tuple[str, dict]]:
         q: queue.Queue[tuple[str, dict]] = queue.Queue(maxsize=256)
@@ -97,21 +119,37 @@ class ClockHub:
         state_snap: dict | None = None
         edits_seen = 0
         with self._lock:
+            if self.paused:
+                return None, None
             pulse, tick = self.clock.process_with_pulse(event, now=now)
-            if pulse is not None:
-                self.edits_seen += 1
-                edits_seen = self.edits_seen
-                self.pulses.append(pulse)
-                self.last_error = None
+            if pulse is None:
+                return None, None
+            self.edits_seen += 1
+            edits_seen = self.edits_seen
+            self.last_error = None
             if tick is not None:
                 tick_dict = tick.to_dict()
-                self.ticks.append(tick_dict)
                 state_snap = self.clock.snapshot()["state"]
 
-        if pulse is not None:
-            self._broadcast("pulse", {**pulse, "edits_seen": edits_seen})
+        webhook_snap: dict | None = None
+        if tick_dict is not None:
+            dispatch_res = self.dispatcher.submit(tick_dict)
+            tick_dict.update(dispatch_res)
+            pulse["dispatch"] = dispatch_res["dispatch"]
+            pulse["slipped"] = dispatch_res["slipped"]
+            webhook_snap = self.dispatcher.snapshot()
+
+        with self._lock:
+            self.pulses.append(pulse)
+            if tick_dict is not None:
+                self.ticks.append(tick_dict)
+
+        self._broadcast("pulse", {**pulse, "edits_seen": edits_seen})
         if tick_dict is not None and state_snap is not None:
-            self._broadcast("tick", {**tick_dict, "state": state_snap})
+            self._broadcast(
+                "tick",
+                {**tick_dict, "state": state_snap, "webhook": webhook_snap},
+            )
         return pulse, tick
 
     def set_error(self, message: str) -> None:
@@ -119,10 +157,85 @@ class ClockHub:
             self.last_error = message
         self._broadcast("status", {"error": message})
 
+    def get_control_snapshot(self) -> dict:
+        with self._lock:
+            paused = self.paused
+            halted = self.halted_by_cu
+            clock_snap = self.clock.snapshot()
+        return {
+            "paused": paused,
+            "halted_by_cu": halted,
+            **clock_snap,
+            "webhook": self.dispatcher.snapshot(),
+        }
+
+    def pause(self, *, halted: bool = False) -> dict:
+        with self._lock:
+            self.paused = True
+            self.halted_by_cu = halted
+        snap = self.get_control_snapshot()
+        self._broadcast("control", snap)
+        return snap
+
+    def resume(self) -> dict:
+        with self._lock:
+            self.paused = False
+            self.halted_by_cu = False
+        snap = self.get_control_snapshot()
+        self._broadcast("control", snap)
+        return snap
+
+    def step(self, *, now: float | None = None) -> dict:
+        with self._lock:
+            pulse, tick = self.clock.step(now=now)
+            self.edits_seen += 1
+            edits_seen = self.edits_seen
+            tick_dict = tick.to_dict()
+            state_snap = self.clock.snapshot()["state"]
+
+        dispatch_res = self.dispatcher.submit(tick_dict)
+        tick_dict.update(dispatch_res)
+        pulse["dispatch"] = dispatch_res["dispatch"]
+        pulse["slipped"] = dispatch_res["slipped"]
+        webhook_snap = self.dispatcher.snapshot()
+
+        with self._lock:
+            self.pulses.append(pulse)
+            self.ticks.append(tick_dict)
+
+        self._broadcast("pulse", {**pulse, "edits_seen": edits_seen})
+        self._broadcast(
+            "tick",
+            {**tick_dict, "state": state_snap, "webhook": webhook_snap},
+        )
+        return {"tick": tick_dict, "state": state_snap, "webhook": webhook_snap}
+
+    def reset(self) -> dict:
+        with self._lock:
+            self.clock.reset()
+            self.ticks.clear()
+            self.pulses.clear()
+            self.edits_seen = 0
+            self.halted_by_cu = False
+            self.last_error = None
+        self.dispatcher.reset_stats()
+        snap = self.get_snapshot()
+        self._broadcast("reset", snap)
+        return snap
+
     def update_config(self, updates: dict) -> dict:
         if not isinstance(updates, dict):
             raise ValueError("config payload must be a JSON object")
-        allowed = {"divider", "min_delta", "wiki", "namespace", "include_bots"}
+        allowed = {
+            "divider",
+            "min_delta",
+            "wiki",
+            "namespace",
+            "include_bots",
+            "webhook_url",
+            "trigger",
+            "webhook_timeout",
+        }
         unknown = set(updates) - allowed
         if unknown:
             raise ValueError(f"unknown config field(s): {', '.join(sorted(unknown))}")
@@ -168,6 +281,22 @@ class ClockHub:
                 raise ValueError("include_bots must be a boolean")
             new_bots = val
 
+        new_wh_url = (
+            validate_webhook_url(updates["webhook_url"])
+            if "webhook_url" in updates
+            else _UNSET
+        )
+        new_trigger = (
+            validate_trigger(updates["trigger"])
+            if "trigger" in updates
+            else _UNSET
+        )
+        new_wh_timeout = (
+            validate_timeout(updates["webhook_timeout"])
+            if "webhook_timeout" in updates
+            else _UNSET
+        )
+
         with self._lock:
             if new_divider is not None and new_divider != self.clock.divider:
                 self.clock.divider = new_divider
@@ -180,15 +309,24 @@ class ClockHub:
                 self.clock.namespace = new_ns
             if new_bots is not None:
                 self.clock.include_bots = new_bots
-            snap = self.clock.snapshot()
 
+        if new_wh_url is not _UNSET or new_trigger is not _UNSET or new_wh_timeout is not _UNSET:
+            self.dispatcher.configure(
+                url=new_wh_url,
+                trigger=new_trigger,
+                timeout=new_wh_timeout,
+            )
+
+        snap = self.get_control_snapshot()
         self._broadcast("config", snap)
         return snap
 
     def get_snapshot(self) -> dict:
         with self._lock:
-            return {
+            snap = {
                 "mode": self.mode,
+                "paused": self.paused,
+                "halted_by_cu": self.halted_by_cu,
                 "started_at": self.started_at,
                 "server_time": time.time(),
                 "edits_seen": self.edits_seen,
@@ -197,6 +335,8 @@ class ClockHub:
                 "ticks": list(self.ticks),
                 "pulses": list(self.pulses),
             }
+        snap["webhook"] = self.dispatcher.snapshot()
+        return snap
 
 
 class _ClockHTTPServer(ThreadingHTTPServer):
@@ -251,6 +391,23 @@ class _ClockRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = urlsplit(self.path).path
+        if path in ("/api/pause", "/api/resume", "/api/step", "/api/reset"):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = 0
+            if 0 < length <= 16384:
+                self.rfile.read(length)
+            if path == "/api/pause":
+                self._send_json(200, self.server.hub.pause())
+            elif path == "/api/resume":
+                self._send_json(200, self.server.hub.resume())
+            elif path == "/api/step":
+                self._send_json(200, self.server.hub.step())
+            else:
+                self._send_json(200, self.server.hub.reset())
+            return
+
         if path != "/api/config":
             self._send_json(404, {"error": "not found"})
             return
@@ -374,10 +531,24 @@ def serve_ui(
     user_agent: str = DEFAULT_USER_AGENT,
     since: str | None = None,
     open_browser: bool = True,
+    webhook_url: str | None = None,
+    trigger: str = "both",
+    webhook_timeout: float = 30.0,
+    start_paused: bool = False,
 ) -> None:
     """Start the HTTP/SSE oscilloscope server and stream Wikipedia clock ticks."""
     stop_event = threading.Event()
-    hub = ClockHub(clock, mode="demo" if demo else "live")
+    dispatcher = WebhookDispatcher(
+        url=webhook_url,
+        trigger=trigger,
+        timeout=webhook_timeout,
+    )
+    hub = ClockHub(
+        clock,
+        mode="demo" if demo else "live",
+        dispatcher=dispatcher,
+        paused=start_paused,
+    )
     server = create_server(hub, host=host, port=port, stop_event=stop_event)
     actual_host, actual_port = server.server_address[:2]
     display_host = "127.0.0.1" if actual_host == "0.0.0.0" else actual_host
@@ -396,7 +567,17 @@ def serve_ui(
         )
     producer.start()
 
-    print(f"wikiclock UI listening at {url} (Ctrl+C to stop)", file=sys.stderr, flush=True)
+    wh_note = (
+        f" | CU webhook={dispatcher.url} (trigger={dispatcher.trigger})"
+        if dispatcher.url
+        else ""
+    )
+    pause_note = " | PAUSED" if start_paused else ""
+    print(
+        f"wikiclock UI listening at {url}{wh_note}{pause_note} (Ctrl+C to stop)",
+        file=sys.stderr,
+        flush=True,
+    )
     if open_browser:
         webbrowser.open(url)
 
@@ -408,12 +589,16 @@ def serve_ui(
         stop_event.set()
         server.shutdown()
         server.server_close()
-        snap = hub.get_snapshot()["state"]
-        freq = snap["last_freq_hz"]
+        dispatcher.close()
+        snap = hub.get_snapshot()
+        st = snap["state"]
+        wh = snap["webhook"]
+        freq = st["last_freq_hz"]
         freq_str = f"{freq:.3f} Hz" if freq is not None else "n/a"
         print(
-            f"wikiclock UI stopped | ticks={snap['ticks']} | "
-            f"cycles={snap['cycle']} | last_freq={freq_str}",
+            f"wikiclock UI stopped | ticks={st['ticks']} | "
+            f"cycles={st['cycle']} | last_freq={freq_str} | "
+            f"dispatched={wh['dispatched']} | slips={wh['clock_slips']}",
             file=sys.stderr,
             flush=True,
         )
