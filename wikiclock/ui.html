@@ -1,0 +1,1926 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WIKICLOCK — Out-of-Sync CPU Clock Oscilloscope</title>
+  <style>
+    :root {
+      --bg: #070b12;
+      --surface: #0d1420;
+      --surface-2: #121c2c;
+      --screen: #050910;
+      --border: #1c2940;
+      --border-hi: #2b3f63;
+      --text: #e6edf7;
+      --muted: #7f91ad;
+      --cyan: #00f0b5;
+      --cyan-dim: rgba(0, 240, 181, 0.16);
+      --coral: #ff6b4a;
+      --coral-dim: rgba(255, 107, 74, 0.16);
+      --amber: #f5b942;
+      --violet: #94a3b8;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: radial-gradient(circle at 18% -10%, #101b2e 0%, var(--bg) 52%);
+      color: var(--text);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app {
+      min-height: 100vh;
+      max-width: 1680px;
+      margin: 0 auto;
+      padding: 14px 18px 18px;
+      display: grid;
+      grid-template-rows: auto auto auto minmax(290px, 1.35fr) minmax(210px, 0.9fr);
+      gap: 10px;
+    }
+
+    /* Top Stage Bar */
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .brand-title {
+      font-family: var(--mono);
+      font-size: 1.25rem;
+      font-weight: 800;
+      letter-spacing: 0.12em;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand-sub {
+      font-size: 0.82rem;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      border: 1px solid var(--border-hi);
+      background: var(--surface-2);
+    }
+
+    .pill .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--cyan);
+      box-shadow: 0 0 10px var(--cyan);
+      animation: pulse-dot 1.8s ease-in-out infinite;
+    }
+
+    .pill.demo .dot {
+      background: var(--amber);
+      box-shadow: 0 0 10px var(--amber);
+    }
+
+    .pill.error {
+      border-color: rgba(255, 107, 74, 0.6);
+      color: var(--coral);
+    }
+
+    .pill.error .dot {
+      background: var(--coral);
+      box-shadow: 0 0 10px var(--coral);
+    }
+
+    @keyframes pulse-dot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.8); }
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .ctrl-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .ctrl-group label {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+
+    select, button {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      color: var(--text);
+      background: #0a101a;
+      border: 1px solid var(--border-hi);
+      border-radius: 6px;
+      padding: 5px 9px;
+      cursor: pointer;
+      outline: none;
+      transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+    }
+
+    select:hover, button:hover {
+      border-color: var(--cyan);
+    }
+
+    button.btn-toggle {
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      padding: 6px 11px;
+      background: var(--surface-2);
+    }
+
+    button.btn-toggle.active {
+      background: var(--cyan-dim);
+      border-color: var(--cyan);
+      color: var(--cyan);
+    }
+
+    button.btn-toggle.hold-active {
+      background: rgba(245, 185, 66, 0.16);
+      border-color: var(--amber);
+      color: var(--amber);
+    }
+
+    button.btn-toggle.paused-active {
+      background: rgba(255, 107, 74, 0.16);
+      border-color: var(--coral);
+      color: var(--coral);
+    }
+
+    /* Control Unit / Webhook Strip */
+    .cu-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+
+    .cu-left, .cu-right {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .cu-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .cu-metric strong {
+      color: var(--text);
+      font-weight: 700;
+    }
+
+    .cu-metric.slip-alert strong {
+      color: var(--amber);
+      text-shadow: 0 0 10px rgba(245, 185, 66, 0.35);
+    }
+
+    .cu-metric.err-alert strong {
+      color: var(--coral);
+    }
+
+    .pill.idle .dot {
+      background: #64748b;
+      box-shadow: none;
+      animation: none;
+    }
+
+    .pill.busy {
+      border-color: rgba(245, 185, 66, 0.6);
+      color: var(--amber);
+    }
+
+    .pill.busy .dot {
+      background: var(--amber);
+      box-shadow: 0 0 10px var(--amber);
+    }
+
+    input.cu-input {
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--text);
+      background: #0a101a;
+      border: 1px solid var(--border-hi);
+      border-radius: 6px;
+      padding: 5px 9px;
+      width: 285px;
+      max-width: 100%;
+      outline: none;
+    }
+
+    input.cu-input:focus {
+      border-color: var(--cyan);
+    }
+
+    .dispatch-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      margin-right: 7px;
+      border-radius: 4px;
+      font-family: var(--mono);
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      vertical-align: middle;
+    }
+
+    .dispatch-badge.sent {
+      background: var(--cyan-dim);
+      color: var(--cyan);
+      border: 1px solid rgba(0, 240, 181, 0.4);
+    }
+
+    .dispatch-badge.slipped {
+      background: rgba(245, 185, 66, 0.16);
+      color: var(--amber);
+      border: 1px solid rgba(245, 185, 66, 0.5);
+    }
+
+    .dispatch-badge.skipped {
+      background: rgba(127, 145, 173, 0.12);
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+
+    .swatch-diamond {
+      width: 8px;
+      height: 8px;
+      border: 2px solid var(--amber);
+      transform: rotate(45deg);
+      display: inline-block;
+    }
+
+    /* Present mode hides secondary filter controls */
+    .present-mode .secondary-ctrl {
+      display: none;
+    }
+
+    .present-mode .app {
+      max-width: 100%;
+      padding: 12px 16px;
+    }
+
+    /* Telemetry Strip */
+    .telemetry {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 15px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 6px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .card-label {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      color: var(--muted);
+      text-transform: uppercase;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .card-main {
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      font-size: clamp(1.55rem, 2.5vw, 2.25rem);
+      font-weight: 800;
+      line-height: 1.08;
+      letter-spacing: -0.02em;
+    }
+
+    .card-main.high {
+      color: var(--cyan);
+      text-shadow: 0 0 18px rgba(0, 240, 181, 0.28);
+    }
+
+    .card-main.low {
+      color: var(--coral);
+      text-shadow: 0 0 18px rgba(255, 107, 74, 0.28);
+    }
+
+    .card-sub {
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 0.78rem;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .edge-badge {
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 0.7rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+    }
+
+    .edge-badge.rising {
+      background: var(--cyan-dim);
+      color: var(--cyan);
+      border: 1px solid rgba(0, 240, 181, 0.45);
+    }
+
+    .edge-badge.falling {
+      background: var(--coral-dim);
+      color: var(--coral);
+      border: 1px solid rgba(255, 107, 74, 0.45);
+    }
+
+    .pips {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .pip {
+      width: 9px;
+      height: 9px;
+      border-radius: 2px;
+      background: #1a2538;
+      border: 1px solid #2a3c59;
+      transition: background 120ms ease, box-shadow 120ms ease;
+    }
+
+    .pip.filled-high {
+      background: var(--cyan);
+      border-color: var(--cyan);
+      box-shadow: 0 0 6px var(--cyan);
+    }
+
+    .pip.filled-low {
+      background: var(--coral);
+      border-color: var(--coral);
+      box-shadow: 0 0 6px var(--coral);
+    }
+
+    .duty-bar {
+      width: 100%;
+      height: 8px;
+      background: var(--coral);
+      border-radius: 999px;
+      overflow: hidden;
+      display: flex;
+      border: 1px solid var(--border-hi);
+    }
+
+    .duty-high {
+      height: 100%;
+      background: var(--cyan);
+      transition: width 250ms ease;
+    }
+
+    /* Main Oscilloscope Panel */
+    .scope-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 300px;
+    }
+
+    .panel-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .panel-title {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--text);
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 14px;
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--muted);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .swatch {
+      width: 14px;
+      height: 3px;
+      border-radius: 2px;
+    }
+
+    .swatch.dashed {
+      background: repeating-linear-gradient(
+        to right,
+        rgba(148, 163, 184, 0.75) 0 4px,
+        transparent 4px 8px
+      );
+    }
+
+    .canvas-wrap {
+      flex: 1;
+      position: relative;
+      background: var(--screen);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      min-height: 240px;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .hold-banner {
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: rgba(245, 185, 66, 0.18);
+      border: 1px solid var(--amber);
+      color: var(--amber);
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      pointer-events: none;
+      display: none;
+    }
+
+    .hold-banner.visible {
+      display: block;
+    }
+
+    /* Bottom Split */
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: 1.45fr 1fr;
+      gap: 12px;
+      min-height: 210px;
+    }
+
+    .feed-panel, .spread-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-height: 0;
+    }
+
+    .feed-list {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding-right: 4px;
+      max-height: 240px;
+    }
+
+    .feed-list::-webkit-scrollbar {
+      width: 6px;
+    }
+
+    .feed-list::-webkit-scrollbar-thumb {
+      background: var(--border-hi);
+      border-radius: 3px;
+    }
+
+    .feed-row {
+      display: grid;
+      grid-template-columns: 92px 62px 64px 78px 1fr;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 9px;
+      background: var(--screen);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 0.76rem;
+    }
+
+    .feed-row.flash {
+      animation: row-flash 700ms ease-out;
+    }
+
+    @keyframes row-flash {
+      0% { background: rgba(0, 240, 181, 0.22); border-color: var(--cyan); }
+      100% { background: var(--screen); border-color: var(--border); }
+    }
+
+    .feed-row.flash-fall {
+      animation: row-flash-fall 700ms ease-out;
+    }
+
+    @keyframes row-flash-fall {
+      0% { background: rgba(255, 107, 74, 0.22); border-color: var(--coral); }
+      100% { background: var(--screen); border-color: var(--border); }
+    }
+
+    .feed-article {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-family: var(--sans);
+      font-size: 0.82rem;
+      color: var(--text);
+    }
+
+    .feed-article a {
+      color: var(--text);
+      text-decoration: none;
+      border-bottom: 1px dotted rgba(127, 145, 173, 0.5);
+    }
+
+    .feed-article a:hover {
+      color: var(--cyan);
+      border-bottom-color: var(--cyan);
+    }
+
+    .feed-user {
+      color: var(--muted);
+      font-size: 0.74rem;
+      margin-left: 6px;
+    }
+
+    .feed-empty {
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      padding: 18px 8px;
+      text-align: center;
+    }
+
+    .spread-wrap {
+      flex: 1;
+      min-height: 140px;
+      background: var(--screen);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      overflow: hidden;
+    }
+
+    .spread-stats {
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 0.74rem;
+      color: var(--muted);
+    }
+
+    @media (max-width: 1080px) {
+      .telemetry {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .bottom-grid {
+        grid-template-columns: 1fr;
+      }
+      .feed-row {
+        grid-template-columns: 86px 56px 56px 70px 1fr;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .telemetry {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-title">
+          <span>WIKICLOCK</span>
+        </div>
+        <span class="brand-sub">Out-of-Sync CPU Oscillator &middot; +bytes RISING / -bytes FALLING</span>
+        <span id="modePill" class="pill"><span class="dot"></span><span id="modeLabel">CONNECTING</span></span>
+        <span id="statusMsg" class="pill error" style="display:none;"><span class="dot"></span><span id="statusText"></span></span>
+      </div>
+
+      <div class="controls">
+        <div class="ctrl-group secondary-ctrl">
+          <label for="wikiSelect">Wiki</label>
+          <select id="wikiSelect">
+            <option value="enwiki">enwiki</option>
+            <option value="all">all</option>
+          </select>
+        </div>
+
+        <div class="ctrl-group secondary-ctrl">
+          <label for="dividerSelect">Divider</label>
+          <select id="dividerSelect">
+            <option value="1">&divide;1</option>
+            <option value="2">&divide;2</option>
+            <option value="5">&divide;5</option>
+            <option value="10">&divide;10</option>
+          </select>
+        </div>
+
+        <div class="ctrl-group secondary-ctrl">
+          <label for="minDeltaSelect">Min &Delta;</label>
+          <select id="minDeltaSelect">
+            <option value="1">1B</option>
+            <option value="50">50B</option>
+            <option value="500">500B</option>
+          </select>
+        </div>
+
+        <div class="ctrl-group">
+          <label for="windowSelect">Window</label>
+          <select id="windowSelect">
+            <option value="30">30s</option>
+            <option value="60" selected>60s</option>
+            <option value="120">120s</option>
+          </select>
+        </div>
+
+        <button id="pauseBtn" class="btn-toggle" type="button">PAUSE CLK</button>
+        <button id="stepBtn" class="btn-toggle" type="button">STEP</button>
+        <button id="resetBtn" class="btn-toggle" type="button">RESET</button>
+        <button id="holdBtn" class="btn-toggle" type="button">HOLD SCOPE</button>
+        <button id="audioBtn" class="btn-toggle" type="button">AUDIO OFF</button>
+        <button id="presentBtn" class="btn-toggle" type="button">PRESENT</button>
+      </div>
+    </header>
+
+    <section class="cu-bar">
+      <div class="cu-left">
+        <span id="cuPill" class="pill idle"><span class="dot"></span><span id="cuLabel">CU: DETACHED</span></span>
+        <div class="cu-metrics">
+          <span class="cu-metric">Dispatched: <strong id="cuDispatched">0</strong></span>
+          <span id="cuSlipsWrap" class="cu-metric">Clock Slips: <strong id="cuSlips">0</strong></span>
+          <span class="cu-metric">Latency: <strong id="cuLatency">--</strong></span>
+          <span id="cuErrorWrap" class="cu-metric err-alert" style="display:none;"><strong id="cuErrorText"></strong></span>
+        </div>
+      </div>
+
+      <div class="cu-right secondary-ctrl">
+        <input id="webhookInput" class="cu-input" type="url" placeholder="http://127.0.0.1:5678/webhook/oos-clock" aria-label="Control Unit webhook URL" />
+        <div class="ctrl-group">
+          <label for="triggerSelect">Trigger</label>
+          <select id="triggerSelect">
+            <option value="both">both</option>
+            <option value="rising">rising</option>
+            <option value="falling">falling</option>
+          </select>
+        </div>
+        <button id="connectCuBtn" class="btn-toggle" type="button">CONNECT</button>
+        <button id="detachCuBtn" class="btn-toggle" type="button">DETACH</button>
+      </div>
+    </section>
+
+    <section class="telemetry">
+      <div class="card">
+        <div class="card-label">
+          <span>Clock Level</span>
+          <span id="edgeBadge" class="edge-badge falling">IDLE</span>
+        </div>
+        <div id="levelValue" class="card-main low">LOW &middot; 0</div>
+        <div class="card-sub">
+          <span id="dividerStatus">Waiting for +bytes</span>
+          <span id="dividerPips" class="pips"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-label">
+          <span>Cycles</span>
+          <span id="ticksCount">0 edges</span>
+        </div>
+        <div id="cycleValue" class="card-main">#0000</div>
+        <div class="card-sub">
+          <span id="editsCount">0 matching edits seen</span>
+          <span id="lastDelta">last &Delta;: --</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-label">
+          <span>Frequency</span>
+          <span id="lastPeriod">period: --</span>
+        </div>
+        <div id="freqValue" class="card-main">--</div>
+        <div class="card-sub">
+          <span id="freqExact">-- Hz</span>
+          <span id="freqAvg">avg (10): --</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-label">
+          <span>Out-of-Sync Jitter</span>
+          <span id="dutyText">50% / 50%</span>
+        </div>
+        <div id="jitterValue" class="card-main">--</div>
+        <div class="duty-bar" title="HIGH vs LOW Duty Cycle">
+          <div id="dutyHighBar" class="duty-high" style="width:50%;"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="scope-panel">
+      <div class="panel-head">
+        <div class="panel-title">Live Square-Wave Oscilloscope &amp; Edit Delta Pulse Strip</div>
+        <div class="legend">
+          <span class="legend-item"><span class="swatch" style="background:var(--cyan);"></span>CLK = 1 (+bytes rising)</span>
+          <span class="legend-item"><span class="swatch" style="background:var(--coral);"></span>CLK = 0 (-bytes falling)</span>
+          <span class="legend-item"><span class="swatch dashed"></span>Ideal Quartz Ref (avg Hz)</span>
+          <span class="legend-item"><span class="swatch" style="background:#546e91;"></span>Ignored same-polarity edit</span>
+          <span class="legend-item"><span class="swatch-diamond"></span>Clock slip (CU busy)</span>
+        </div>
+      </div>
+      <div class="canvas-wrap">
+        <canvas id="scopeCanvas"></canvas>
+        <div id="holdBanner" class="hold-banner">OSCILLOSCOPE HELD &mdash; STREAMING IN BACKGROUND</div>
+      </div>
+    </section>
+
+    <section class="bottom-grid">
+      <div class="feed-panel">
+        <div class="panel-head">
+          <div class="panel-title">Clock Trigger Feed</div>
+          <span class="brand-sub">Latest 20 edges &middot; click article to open</span>
+        </div>
+        <div id="feedList" class="feed-list">
+          <div class="feed-empty">Listening to Wikimedia EventStreams&hellip; waiting for first rising edge (+bytes).</div>
+        </div>
+      </div>
+
+      <div class="spread-panel">
+        <div class="panel-head">
+          <div class="panel-title">Cycle Period Spread (Last 20 Cycles)</div>
+          <span class="brand-sub">Quartz is flat; Wikipedia isn&rsquo;t</span>
+        </div>
+        <div class="spread-wrap">
+          <canvas id="spreadCanvas"></canvas>
+        </div>
+        <div class="spread-stats">
+          <span id="spreadMin">min: --</span>
+          <span id="spreadAvg">avg: --</span>
+          <span id="spreadMax">max: --</span>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (() => {
+      const store = {
+        mode: "live",
+        paused: false,
+        haltedByCu: false,
+        serverOffset: 0,
+        windowSec: 60,
+        hold: false,
+        heldAt: null,
+        audioEnabled: false,
+        audioCtx: null,
+        editsSeen: 0,
+        config: { divider: 1, wiki: "enwiki", namespace: 0, include_bots: false, min_delta: 1 },
+        state: { level: 0, cycle: 0, ticks: 0, edge_hits: 0, last_freq_hz: null, last_tick_ts: null },
+        webhook: {
+          url: null,
+          trigger: "both",
+          timeout: 30,
+          busy: false,
+          in_flight: null,
+          dispatched: 0,
+          clock_slips: 0,
+          errors: 0,
+          last_status: null,
+          last_latency_ms: null,
+          last_error: null,
+        },
+        ticks: [],
+        pulses: [],
+      };
+
+      const el = {
+        modePill: document.getElementById("modePill"),
+        modeLabel: document.getElementById("modeLabel"),
+        statusMsg: document.getElementById("statusMsg"),
+        statusText: document.getElementById("statusText"),
+        wikiSelect: document.getElementById("wikiSelect"),
+        dividerSelect: document.getElementById("dividerSelect"),
+        minDeltaSelect: document.getElementById("minDeltaSelect"),
+        windowSelect: document.getElementById("windowSelect"),
+        pauseBtn: document.getElementById("pauseBtn"),
+        stepBtn: document.getElementById("stepBtn"),
+        resetBtn: document.getElementById("resetBtn"),
+        holdBtn: document.getElementById("holdBtn"),
+        audioBtn: document.getElementById("audioBtn"),
+        presentBtn: document.getElementById("presentBtn"),
+        cuPill: document.getElementById("cuPill"),
+        cuLabel: document.getElementById("cuLabel"),
+        cuDispatched: document.getElementById("cuDispatched"),
+        cuSlipsWrap: document.getElementById("cuSlipsWrap"),
+        cuSlips: document.getElementById("cuSlips"),
+        cuLatency: document.getElementById("cuLatency"),
+        cuErrorWrap: document.getElementById("cuErrorWrap"),
+        cuErrorText: document.getElementById("cuErrorText"),
+        webhookInput: document.getElementById("webhookInput"),
+        triggerSelect: document.getElementById("triggerSelect"),
+        connectCuBtn: document.getElementById("connectCuBtn"),
+        detachCuBtn: document.getElementById("detachCuBtn"),
+        edgeBadge: document.getElementById("edgeBadge"),
+        levelValue: document.getElementById("levelValue"),
+        dividerStatus: document.getElementById("dividerStatus"),
+        dividerPips: document.getElementById("dividerPips"),
+        cycleValue: document.getElementById("cycleValue"),
+        ticksCount: document.getElementById("ticksCount"),
+        editsCount: document.getElementById("editsCount"),
+        lastDelta: document.getElementById("lastDelta"),
+        freqValue: document.getElementById("freqValue"),
+        freqExact: document.getElementById("freqExact"),
+        freqAvg: document.getElementById("freqAvg"),
+        lastPeriod: document.getElementById("lastPeriod"),
+        jitterValue: document.getElementById("jitterValue"),
+        dutyText: document.getElementById("dutyText"),
+        dutyHighBar: document.getElementById("dutyHighBar"),
+        holdBanner: document.getElementById("holdBanner"),
+        feedList: document.getElementById("feedList"),
+        scopeCanvas: document.getElementById("scopeCanvas"),
+        spreadCanvas: document.getElementById("spreadCanvas"),
+      };
+
+      const scopeCtx = el.scopeCanvas.getContext("2d");
+      const spreadCtx = el.spreadCanvas.getContext("2d");
+
+      function serverNow() {
+        return Date.now() / 1000 + store.serverOffset;
+      }
+
+      function formatFreq(hz) {
+        if (hz === null || hz === undefined || !isFinite(hz) || hz <= 0) {
+          return { main: "--", exact: "-- Hz" };
+        }
+        const main = hz < 1 ? `${Math.round(hz * 1000)} mHz` : `${hz.toFixed(2)} Hz`;
+        return { main, exact: `${hz.toFixed(3)} Hz` };
+      }
+
+      function getCyclePeriods(limit = 20) {
+        const risings = [];
+        for (let i = 0; i < store.ticks.length; i++) {
+          if (store.ticks[i].edge === "RISING") risings.push(store.ticks[i]);
+        }
+        const periods = [];
+        for (let i = 1; i < risings.length; i++) {
+          const p = risings[i].timestamp - risings[i - 1].timestamp;
+          if (p > 0) periods.push(p);
+        }
+        return periods.slice(-limit);
+      }
+
+      function computeDutyCycle() {
+        const ticks = store.ticks;
+        if (ticks.length < 2) {
+          return { highPct: 50, lowPct: 50, valid: false };
+        }
+        const startIdx = Math.max(0, ticks.length - 40);
+        let highTime = 0;
+        let lowTime = 0;
+        for (let i = startIdx; i < ticks.length - 1; i++) {
+          const dt = Math.max(0, ticks[i + 1].timestamp - ticks[i].timestamp);
+          if (ticks[i].level === 1) highTime += dt;
+          else lowTime += dt;
+        }
+        const now = serverNow();
+        const last = ticks[ticks.length - 1];
+        const tail = Math.max(0, Math.min(10, now - last.timestamp));
+        if (last.level === 1) highTime += tail;
+        else lowTime += tail;
+
+        const total = highTime + lowTime;
+        if (total <= 0) return { highPct: 50, lowPct: 50, valid: false };
+        const highPct = Math.round((highTime / total) * 100);
+        return { highPct, lowPct: 100 - highPct, valid: true };
+      }
+
+      function playEdgeTone(edge) {
+        if (!store.audioEnabled || !store.audioCtx) return;
+        try {
+          const ctx = store.audioCtx;
+          if (ctx.state === "suspended") ctx.resume();
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(edge === "RISING" ? 660 : 330, ctx.currentTime);
+          gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+          gain.gain.exponentialRampToValueAtTime(0.11, ctx.currentTime + 0.008);
+          gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.055);
+          osc.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start();
+          osc.stop(ctx.currentTime + 0.06);
+        } catch (_) {}
+      }
+
+      function setModeBadge(connected, errText) {
+        el.modePill.classList.toggle("demo", store.mode === "demo" && !store.paused);
+        if (!connected) {
+          el.modeLabel.textContent = "RECONNECTING";
+        } else if (store.paused) {
+          el.modeLabel.textContent = store.haltedByCu ? "HALTED BY CU" : "CLOCK PAUSED";
+        } else {
+          el.modeLabel.textContent = store.mode === "demo" ? "DEMO STREAM" : "LIVE STREAM";
+        }
+        el.modePill.classList.toggle("error", !connected || store.haltedByCu);
+
+        if (errText) {
+          el.statusMsg.style.display = "inline-flex";
+          el.statusText.textContent = errText;
+        } else {
+          el.statusMsg.style.display = "none";
+        }
+      }
+
+      function ensureOption(selectEl, value, label) {
+        const strVal = String(value);
+        for (const opt of selectEl.options) {
+          if (opt.value === strVal) {
+            selectEl.value = strVal;
+            return;
+          }
+        }
+        const opt = document.createElement("option");
+        opt.value = strVal;
+        opt.textContent = label || strVal;
+        selectEl.appendChild(opt);
+        selectEl.value = strVal;
+      }
+
+      function syncConfigUI() {
+        ensureOption(el.wikiSelect, store.config.wiki, store.config.wiki);
+        ensureOption(el.dividerSelect, store.config.divider, `÷${store.config.divider}`);
+        ensureOption(el.minDeltaSelect, store.config.min_delta, `${store.config.min_delta}B`);
+      }
+
+      function syncControlUI() {
+        el.pauseBtn.classList.toggle("paused-active", store.paused);
+        if (store.haltedByCu) {
+          el.pauseBtn.textContent = "RESUME CLK (HALTED)";
+        } else {
+          el.pauseBtn.textContent = store.paused ? "RESUME CLK" : "PAUSE CLK";
+        }
+        el.modeLabel.textContent = store.paused
+          ? store.haltedByCu
+            ? "HALTED BY CU"
+            : "CLOCK PAUSED"
+          : store.mode === "demo"
+          ? "DEMO STREAM"
+          : "LIVE STREAM";
+      }
+
+      function syncWebhookUI() {
+        const wh = store.webhook || {};
+        const attached = Boolean(wh.url);
+
+        el.cuPill.classList.remove("idle", "busy", "error");
+        if (!attached) {
+          el.cuPill.classList.add("idle");
+          el.cuLabel.textContent = "CU: DETACHED";
+        } else if (wh.busy) {
+          el.cuPill.classList.add("busy");
+          const cyc = wh.in_flight && wh.in_flight.cycle != null
+            ? `#${String(wh.in_flight.cycle).padStart(4, "0")}`
+            : "...";
+          el.cuLabel.textContent = `CU: BUSY · ${cyc}`;
+        } else if (wh.last_error) {
+          el.cuPill.classList.add("error");
+          el.cuLabel.textContent = "CU: ERROR";
+        } else {
+          el.cuLabel.textContent = `CU: READY (${wh.trigger || "both"})`;
+        }
+
+        el.cuDispatched.textContent = String(wh.dispatched || 0);
+        const slips = wh.clock_slips || 0;
+        el.cuSlips.textContent = String(slips);
+        el.cuSlipsWrap.classList.toggle("slip-alert", slips > 0);
+        el.cuLatency.textContent =
+          wh.last_latency_ms !== null && wh.last_latency_ms !== undefined
+            ? `${Math.round(wh.last_latency_ms)} ms`
+            : "--";
+
+        if (wh.last_error) {
+          el.cuErrorWrap.style.display = "inline";
+          el.cuErrorText.textContent = wh.last_error;
+        } else {
+          el.cuErrorWrap.style.display = "none";
+        }
+
+        if (document.activeElement !== el.webhookInput) {
+          el.webhookInput.value = wh.url || "";
+        }
+        ensureOption(el.triggerSelect, wh.trigger || "both", wh.trigger || "both");
+      }
+
+      function updateTelemetry() {
+        const s = store.state;
+        const cfg = store.config;
+        const isHigh = s.level === 1;
+
+        el.levelValue.textContent = isHigh ? "HIGH · 1" : "LOW · 0";
+        el.levelValue.className = `card-main ${isHigh ? "high" : "low"}`;
+
+        if (s.ticks === 0) {
+          el.edgeBadge.textContent = "IDLE";
+          el.edgeBadge.className = "edge-badge falling";
+        } else {
+          el.edgeBadge.textContent = isHigh ? "^ RISING" : "v FALLING";
+          el.edgeBadge.className = `edge-badge ${isHigh ? "rising" : "falling"}`;
+        }
+
+        const wantSign = isHigh ? "-bytes" : "+bytes";
+        el.dividerStatus.textContent = `Need ${wantSign} (${s.edge_hits}/${cfg.divider})`;
+
+        el.dividerPips.textContent = "";
+        const pipCount = Math.min(cfg.divider, 12);
+        for (let i = 0; i < pipCount; i++) {
+          const pip = document.createElement("span");
+          pip.className = "pip";
+          if (i < s.edge_hits) {
+            pip.classList.add(isHigh ? "filled-low" : "filled-high");
+          }
+          el.dividerPips.appendChild(pip);
+        }
+
+        el.cycleValue.textContent = `#${String(s.cycle).padStart(4, "0")}`;
+        el.ticksCount.textContent = `${s.ticks} edge${s.ticks === 1 ? "" : "s"}`;
+        el.editsCount.textContent = `${store.editsSeen} edits seen`;
+
+        const lastTick = store.ticks.length ? store.ticks[store.ticks.length - 1] : null;
+        if (lastTick) {
+          const sign = lastTick.delta > 0 ? "+" : "";
+          el.lastDelta.textContent = `last Δ: ${sign}${lastTick.delta}B`;
+        } else {
+          el.lastDelta.textContent = "last Δ: --";
+        }
+
+        const fmt = formatFreq(s.last_freq_hz);
+        el.freqValue.textContent = fmt.main;
+        el.freqExact.textContent = fmt.exact;
+
+        const periods20 = getCyclePeriods(20);
+        const periods10 = periods20.slice(-10);
+        if (periods10.length > 0) {
+          const mean10 = periods10.reduce((a, b) => a + b, 0) / periods10.length;
+          const avgHz = 1 / mean10;
+          const avgFmt = formatFreq(avgHz);
+          el.freqAvg.textContent = `avg (10): ${avgFmt.main}`;
+        } else {
+          el.freqAvg.textContent = "avg (10): --";
+        }
+
+        if (periods20.length > 0) {
+          const latestP = periods20[periods20.length - 1];
+          el.lastPeriod.textContent = `period: ${latestP.toFixed(2)}s`;
+        } else {
+          el.lastPeriod.textContent = "period: --";
+        }
+
+        if (periods20.length >= 2) {
+          const mean = periods20.reduce((a, b) => a + b, 0) / periods20.length;
+          const variance = periods20.reduce((acc, p) => acc + (p - mean) * (p - mean), 0) / periods20.length;
+          const cvPct = Math.round((Math.sqrt(variance) / mean) * 100);
+          el.jitterValue.textContent = `±${cvPct}%`;
+        } else {
+          el.jitterValue.textContent = "--";
+        }
+
+        const duty = computeDutyCycle();
+        el.dutyHighBar.style.width = `${duty.highPct}%`;
+        el.dutyText.textContent = duty.valid ? `${duty.highPct}% H / ${duty.lowPct}% L` : "-- / --";
+      }
+
+      function buildFeedRow(tick, animate = false) {
+        const row = document.createElement("div");
+        row.className = "feed-row";
+        if (animate) {
+          row.classList.add(tick.edge === "RISING" ? "flash" : "flash-fall");
+        }
+
+        const badge = document.createElement("span");
+        badge.className = `edge-badge ${tick.edge === "RISING" ? "rising" : "falling"}`;
+        badge.textContent = tick.edge === "RISING" ? "^ RISING" : "v FALLING";
+        row.appendChild(badge);
+
+        const cyc = document.createElement("span");
+        cyc.textContent = `#${String(tick.cycle).padStart(4, "0")}`;
+        cyc.style.color = "var(--muted)";
+        row.appendChild(cyc);
+
+        const dt = document.createElement("span");
+        dt.textContent = tick.dt_s !== null && tick.dt_s !== undefined ? `${tick.dt_s.toFixed(2)}s` : "  --";
+        dt.style.color = "var(--muted)";
+        row.appendChild(dt);
+
+        const delta = document.createElement("span");
+        const sign = tick.delta > 0 ? "+" : "";
+        delta.textContent = `${sign}${tick.delta}B`;
+        delta.style.color = tick.delta > 0 ? "var(--cyan)" : "var(--coral)";
+        delta.style.fontWeight = "700";
+        row.appendChild(delta);
+
+        const articleWrap = document.createElement("div");
+        articleWrap.className = "feed-article";
+        if (tick.dispatch && tick.dispatch !== "none") {
+          const dBadge = document.createElement("span");
+          dBadge.className = `dispatch-badge ${tick.dispatch}`;
+          dBadge.textContent =
+            tick.dispatch === "sent"
+              ? "SENT"
+              : tick.dispatch === "slipped"
+              ? "SLIP"
+              : "SKIP";
+          articleWrap.appendChild(dBadge);
+        }
+        const safeUrl = typeof tick.url === "string" && (tick.url.startsWith("https://") || tick.url.startsWith("http://"));
+        if (safeUrl) {
+          const link = document.createElement("a");
+          link.href = tick.url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = tick.title || "(untitled)";
+          articleWrap.appendChild(link);
+        } else {
+          const titleSpan = document.createElement("span");
+          titleSpan.textContent = tick.title || "(untitled)";
+          articleWrap.appendChild(titleSpan);
+        }
+        const userSpan = document.createElement("span");
+        userSpan.className = "feed-user";
+        userSpan.textContent = `${tick.wiki || ""} · ${tick.user || "anon"}`;
+        articleWrap.appendChild(userSpan);
+        row.appendChild(articleWrap);
+
+        return row;
+      }
+
+      function renderFeedFull() {
+        el.feedList.textContent = "";
+        const recent = store.ticks.slice(-20).reverse();
+        if (recent.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "feed-empty";
+          empty.textContent = "Listening to Wikimedia EventStreams… waiting for first rising edge (+bytes).";
+          el.feedList.appendChild(empty);
+          return;
+        }
+        for (const tick of recent) {
+          el.feedList.appendChild(buildFeedRow(tick, false));
+        }
+      }
+
+      function prependFeedRow(tick) {
+        const empty = el.feedList.querySelector(".feed-empty");
+        if (empty) empty.remove();
+        el.feedList.prepend(buildFeedRow(tick, true));
+        while (el.feedList.children.length > 20) {
+          el.feedList.lastElementChild.remove();
+        }
+      }
+
+      function resizeCanvasToDisplay(canvas, ctx) {
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        const dpr = window.devicePixelRatio || 1;
+        const targetW = Math.round(rect.width * dpr);
+        const targetH = Math.round(rect.height * dpr);
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        return { w: rect.width, h: rect.height };
+      }
+
+      function drawSpread() {
+        const dim = resizeCanvasToDisplay(el.spreadCanvas, spreadCtx);
+        if (!dim) return;
+        const { w, h } = dim;
+        spreadCtx.clearRect(0, 0, w, h);
+
+        const periods = getCyclePeriods(20);
+        if (periods.length === 0) {
+          spreadCtx.fillStyle = "#627594";
+          spreadCtx.font = `12px ${getComputedStyle(document.body).getPropertyValue("--mono")}`;
+          spreadCtx.textAlign = "center";
+          spreadCtx.textBaseline = "middle";
+          spreadCtx.fillText("Need 2 rising edges to plot cycle periods", w / 2, h / 2);
+          el.spreadMin.textContent = "min: --";
+          el.spreadAvg.textContent = "avg: --";
+          el.spreadMax.textContent = "max: --";
+          return;
+        }
+
+        const minP = Math.min(...periods);
+        const maxP = Math.max(...periods);
+        const avgP = periods.reduce((a, b) => a + b, 0) / periods.length;
+        el.spreadMin.textContent = `min: ${minP.toFixed(2)}s`;
+        el.spreadAvg.textContent = `avg: ${avgP.toFixed(2)}s`;
+        el.spreadMax.textContent = `max: ${maxP.toFixed(2)}s`;
+
+        const padL = 10;
+        const padR = 10;
+        const padT = 14;
+        const padB = 18;
+        const plotW = Math.max(10, w - padL - padR);
+        const plotH = Math.max(10, h - padT - padB);
+        const scaleMax = Math.max(maxP * 1.15, 0.2);
+
+        // Baseline
+        spreadCtx.strokeStyle = "rgba(127, 145, 173, 0.25)";
+        spreadCtx.lineWidth = 1;
+        spreadCtx.beginPath();
+        spreadCtx.moveTo(padL, padT + plotH);
+        spreadCtx.lineTo(padL + plotW, padT + plotH);
+        spreadCtx.stroke();
+
+        const slotW = plotW / 20;
+        const barW = Math.max(4, slotW * 0.66);
+        const offsetSlots = 20 - periods.length;
+
+        for (let i = 0; i < periods.length; i++) {
+          const p = periods[i];
+          const barH = Math.max(2, (p / scaleMax) * plotH);
+          const x = padL + (offsetSlots + i) * slotW + (slotW - barW) / 2;
+          const y = padT + plotH - barH;
+          const ratio = p / avgP;
+          spreadCtx.fillStyle =
+            ratio > 1.35 ? "#ff6b4a" : ratio < 0.7 ? "#f5b942" : "#00f0b5";
+          spreadCtx.globalAlpha = i === periods.length - 1 ? 1.0 : 0.72;
+          spreadCtx.fillRect(x, y, barW, barH);
+        }
+        spreadCtx.globalAlpha = 1.0;
+
+        // Average dashed line
+        const avgY = padT + plotH - (avgP / scaleMax) * plotH;
+        spreadCtx.save();
+        spreadCtx.setLineDash([4, 4]);
+        spreadCtx.strokeStyle = "rgba(230, 237, 247, 0.65)";
+        spreadCtx.beginPath();
+        spreadCtx.moveTo(padL, avgY);
+        spreadCtx.lineTo(padL + plotW, avgY);
+        spreadCtx.stroke();
+        spreadCtx.restore();
+
+        spreadCtx.fillStyle = "#9fb0ca";
+        spreadCtx.font = `10px ${getComputedStyle(document.body).getPropertyValue("--mono")}`;
+        spreadCtx.textAlign = "left";
+        spreadCtx.textBaseline = "bottom";
+        spreadCtx.fillText(`avg ${avgP.toFixed(2)}s`, padL + 2, Math.max(padT + 10, avgY - 2));
+      }
+
+      function drawScope() {
+        const dim = resizeCanvasToDisplay(el.scopeCanvas, scopeCtx);
+        if (!dim) return;
+        const { w, h } = dim;
+        scopeCtx.clearRect(0, 0, w, h);
+
+        const now = store.hold && store.heldAt !== null ? store.heldAt : serverNow();
+        const winSec = store.windowSec;
+        const tStart = now - winSec;
+
+        const padL = 56;
+        const padR = 16;
+        const padT = 18;
+        const padB = 22;
+        const plotW = Math.max(20, w - padL - padR);
+        const totalH = Math.max(40, h - padT - padB);
+
+        const waveTop = padT + 14;
+        const waveBot = padT + totalH * 0.62;
+        const dividerY = padT + totalH * 0.70;
+        const pulseMid = padT + totalH * 0.86;
+        const pulseAmp = Math.max(12, totalH * 0.13);
+
+        const timeToX = (t) => padL + ((t - tStart) / winSec) * plotW;
+
+        // Graticule vertical time lines
+        const stepSec = winSec <= 30 ? 5 : winSec <= 60 ? 10 : 20;
+        scopeCtx.lineWidth = 1;
+        scopeCtx.font = `11px ${getComputedStyle(document.body).getPropertyValue("--mono")}`;
+        scopeCtx.textBaseline = "top";
+
+        for (let secAgo = 0; secAgo <= winSec; secAgo += stepSec) {
+          const x = timeToX(now - secAgo);
+          scopeCtx.strokeStyle = secAgo === 0 ? "rgba(0, 240, 181, 0.25)" : "rgba(28, 41, 64, 0.8)";
+          scopeCtx.beginPath();
+          scopeCtx.moveTo(x, padT);
+          scopeCtx.lineTo(x, padT + totalH);
+          scopeCtx.stroke();
+
+          scopeCtx.fillStyle = secAgo === 0 ? "#00f0b5" : "#627594";
+          scopeCtx.textAlign = secAgo === 0 ? "right" : "center";
+          scopeCtx.fillText(secAgo === 0 ? "NOW" : `-${secAgo}s`, x, padT + totalH + 5);
+        }
+
+        // Horizontal reference lines for HIGH / LOW / Pulse 0
+        scopeCtx.strokeStyle = "rgba(28, 41, 64, 0.9)";
+        scopeCtx.beginPath();
+        scopeCtx.moveTo(padL, waveTop);
+        scopeCtx.lineTo(padL + plotW, waveTop);
+        scopeCtx.moveTo(padL, waveBot);
+        scopeCtx.lineTo(padL + plotW, waveBot);
+        scopeCtx.moveTo(padL, dividerY);
+        scopeCtx.lineTo(padL + plotW, dividerY);
+        scopeCtx.stroke();
+
+        scopeCtx.strokeStyle = "rgba(127, 145, 173, 0.35)";
+        scopeCtx.beginPath();
+        scopeCtx.moveTo(padL, pulseMid);
+        scopeCtx.lineTo(padL + plotW, pulseMid);
+        scopeCtx.stroke();
+
+        // Left rail labels
+        scopeCtx.textAlign = "right";
+        scopeCtx.textBaseline = "middle";
+        scopeCtx.fillStyle = "#00f0b5";
+        scopeCtx.fillText("HIGH 1", padL - 8, waveTop);
+        scopeCtx.fillStyle = "#ff6b4a";
+        scopeCtx.fillText("LOW  0", padL - 8, waveBot);
+        scopeCtx.fillStyle = "#7f91ad";
+        scopeCtx.fillText("Δ±B", padL - 8, pulseMid);
+
+        // Ideal Quartz Reference overlay
+        const periods = getCyclePeriods(10);
+        if (periods.length >= 2) {
+          const avgP = periods.reduce((a, b) => a + b, 0) / periods.length;
+          if (avgP > 0.05) {
+            const halfP = avgP / 2;
+            const risings = store.ticks.filter((t) => t.edge === "RISING");
+            const anchor = risings[risings.length - 1].timestamp;
+            const firstEdgeIdx = Math.floor((tStart - anchor) / halfP);
+            let curT = tStart;
+            let edgeIdx = firstEdgeIdx;
+            const phaseLvl = (idx) => (((idx % 2) + 2) % 2 === 0 ? 1 : 0);
+            let qLevel = phaseLvl(edgeIdx);
+
+            scopeCtx.save();
+            scopeCtx.setLineDash([5, 5]);
+            scopeCtx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+            scopeCtx.lineWidth = 1.5;
+            scopeCtx.beginPath();
+            scopeCtx.moveTo(timeToX(curT), qLevel === 1 ? waveTop : waveBot);
+            while (curT < now) {
+              edgeIdx += 1;
+              const nextT = Math.min(now, anchor + edgeIdx * halfP);
+              if (nextT > curT) {
+                const yCur = qLevel === 1 ? waveTop : waveBot;
+                const xNext = timeToX(nextT);
+                scopeCtx.lineTo(xNext, yCur);
+                if (nextT < now) {
+                  qLevel = 1 - qLevel;
+                  scopeCtx.lineTo(xNext, qLevel === 1 ? waveTop : waveBot);
+                }
+                curT = nextT;
+              }
+            }
+            scopeCtx.stroke();
+            scopeCtx.restore();
+          }
+        }
+
+        // Determine initial clock level at tStart
+        const ticks = store.ticks;
+        let startLevel = store.state.level;
+        const visibleTicks = [];
+        let lastBeforeStart = null;
+        let firstAfterStart = null;
+
+        for (let i = 0; i < ticks.length; i++) {
+          const tk = ticks[i];
+          if (tk.timestamp <= now) {
+            if (tk.timestamp <= tStart) {
+              lastBeforeStart = tk;
+            } else {
+              if (!firstAfterStart) firstAfterStart = tk;
+              visibleTicks.push(tk);
+            }
+          }
+        }
+        if (lastBeforeStart) {
+          startLevel = lastBeforeStart.level;
+        } else if (firstAfterStart) {
+          startLevel = 1 - firstAfterStart.level;
+        }
+
+        // Draw translucent fill under HIGH segments
+        let segLevel = startLevel;
+        let segStartT = tStart;
+        const segments = [];
+        for (const tk of visibleTicks) {
+          segments.push({ t0: segStartT, t1: tk.timestamp, level: segLevel });
+          segLevel = tk.level;
+          segStartT = tk.timestamp;
+        }
+        segments.push({ t0: segStartT, t1: now, level: segLevel });
+
+        for (const seg of segments) {
+          const x0 = timeToX(seg.t0);
+          const x1 = timeToX(seg.t1);
+          if (seg.level === 1 && x1 > x0) {
+            scopeCtx.fillStyle = "rgba(0, 240, 181, 0.08)";
+            scopeCtx.fillRect(x0, waveTop, x1 - x0, waveBot - waveTop);
+          }
+        }
+
+        // Draw colored digital waveform segments & crisp vertical edges
+        scopeCtx.lineWidth = 2.6;
+        scopeCtx.lineCap = "round";
+        scopeCtx.lineJoin = "round";
+
+        for (let i = 0; i < segments.length; i++) {
+          const seg = segments[i];
+          const x0 = timeToX(seg.t0);
+          const x1 = timeToX(seg.t1);
+          const y = seg.level === 1 ? waveTop : waveBot;
+          const color = seg.level === 1 ? "#00f0b5" : "#ff6b4a";
+
+          scopeCtx.save();
+          scopeCtx.strokeStyle = color;
+          scopeCtx.shadowColor = color;
+          scopeCtx.shadowBlur = 9;
+          scopeCtx.beginPath();
+          scopeCtx.moveTo(x0, y);
+          scopeCtx.lineTo(x1, y);
+          scopeCtx.stroke();
+          scopeCtx.restore();
+
+          if (i < segments.length - 1) {
+            const next = segments[i + 1];
+            const nextColor = next.level === 1 ? "#00f0b5" : "#ff6b4a";
+            scopeCtx.save();
+            scopeCtx.strokeStyle = nextColor;
+            scopeCtx.shadowColor = nextColor;
+            scopeCtx.shadowBlur = 12;
+            scopeCtx.beginPath();
+            scopeCtx.moveTo(x1, y);
+            scopeCtx.lineTo(x1, next.level === 1 ? waveTop : waveBot);
+            scopeCtx.stroke();
+            scopeCtx.restore();
+          }
+        }
+
+        // Draw amber diamond markers on any slipped clock edges (CU busy)
+        for (const tk of visibleTicks) {
+          if (!tk.slipped) continue;
+          const sx = timeToX(tk.timestamp);
+          const sy = tk.level === 1 ? waveTop : waveBot;
+          scopeCtx.save();
+          scopeCtx.strokeStyle = "#f5b942";
+          scopeCtx.lineWidth = 2;
+          scopeCtx.beginPath();
+          scopeCtx.moveTo(sx, sy - 8);
+          scopeCtx.lineTo(sx + 8, sy);
+          scopeCtx.lineTo(sx, sy + 8);
+          scopeCtx.lineTo(sx - 8, sy);
+          scopeCtx.closePath();
+          scopeCtx.stroke();
+          scopeCtx.fillStyle = "#f5b942";
+          scopeCtx.font = `10px ${getComputedStyle(document.body).getPropertyValue("--mono")}`;
+          scopeCtx.textAlign = "center";
+          scopeCtx.textBaseline = tk.level === 1 ? "bottom" : "top";
+          scopeCtx.fillText("SLIP", sx, tk.level === 1 ? sy - 10 : sy + 10);
+          scopeCtx.restore();
+        }
+
+        // Glowing trigger dots + non-overlapping callouts (newest first)
+        const placedBoxes = [];
+        const labelCandidateTicks = visibleTicks.slice(-12).reverse();
+        const monoFont = `11px ${getComputedStyle(document.body).getPropertyValue("--mono")}`;
+        scopeCtx.font = monoFont;
+
+        for (const tk of labelCandidateTicks) {
+          const x = timeToX(tk.timestamp);
+          const y = tk.level === 1 ? waveTop : waveBot;
+          const color = tk.level === 1 ? "#00f0b5" : "#ff6b4a";
+
+          scopeCtx.save();
+          scopeCtx.fillStyle = color;
+          scopeCtx.shadowColor = color;
+          scopeCtx.shadowBlur = 12;
+          scopeCtx.beginPath();
+          scopeCtx.arc(x, y, 4.2, 0, Math.PI * 2);
+          scopeCtx.fill();
+          scopeCtx.restore();
+
+          const sign = tk.delta > 0 ? "+" : "";
+          const shortTitle = (tk.title || "").length > 18 ? tk.title.slice(0, 17) + "…" : (tk.title || "");
+          const label = `${sign}${tk.delta}B · ${shortTitle}`;
+          const textW = scopeCtx.measureText(label).width;
+          const boxW = textW + 12;
+          const boxH = 18;
+
+          let bx = Math.min(Math.max(padL + 4, x - boxW / 2), padL + plotW - boxW - 2);
+          let by = tk.level === 1 ? waveTop + 8 : waveBot - boxH - 8;
+
+          // Nudge vertically inward if colliding with an already-placed newer label
+          let placed = false;
+          for (let attempt = 0; attempt < 3; attempt++) {
+            const testY = tk.level === 1 ? by + attempt * 20 : by - attempt * 20;
+            if (testY < waveTop + 4 || testY + boxH > waveBot - 4) continue;
+            const overlaps = placedBoxes.some(
+              (b) => !(bx + boxW + 4 < b.x || bx > b.x + b.w + 4 || testY + boxH + 2 < b.y || testY > b.y + b.h + 2)
+            );
+            if (!overlaps) {
+              by = testY;
+              placed = true;
+              break;
+            }
+          }
+          if (!placed) continue;
+
+          placedBoxes.push({ x: bx, y: by, w: boxW, h: boxH });
+          scopeCtx.fillStyle = "rgba(9, 15, 26, 0.88)";
+          scopeCtx.strokeStyle = tk.level === 1 ? "rgba(0, 240, 181, 0.5)" : "rgba(255, 107, 74, 0.5)";
+          scopeCtx.lineWidth = 1;
+          scopeCtx.beginPath();
+          scopeCtx.roundRect(bx, by, boxW, boxH, 4);
+          scopeCtx.fill();
+          scopeCtx.stroke();
+
+          scopeCtx.fillStyle = color;
+          scopeCtx.textAlign = "left";
+          scopeCtx.textBaseline = "middle";
+          scopeCtx.fillText(label, bx + 6, by + boxH / 2 + 0.5);
+        }
+
+        // Draw Edit Delta Pulse Strip in lower 30%
+        for (const p of store.pulses) {
+          if (p.timestamp < tStart || p.timestamp > now) continue;
+          const x = timeToX(p.timestamp);
+          const mag = Math.min(1, Math.log10(Math.abs(p.delta) + 1) / 4.2);
+          const stemH = Math.max(3, mag * pulseAmp);
+          const isPos = p.delta > 0;
+          const yEnd = isPos ? pulseMid - stemH : pulseMid + stemH;
+
+          scopeCtx.strokeStyle = p.triggered
+            ? isPos
+              ? "#00f0b5"
+              : "#ff6b4a"
+            : p.matched
+            ? isPos
+              ? "rgba(0, 240, 181, 0.55)"
+              : "rgba(255, 107, 74, 0.55)"
+            : "rgba(84, 110, 145, 0.42)";
+          scopeCtx.lineWidth = p.triggered ? 2.6 : 1.6;
+          scopeCtx.beginPath();
+          scopeCtx.moveTo(x, pulseMid);
+          scopeCtx.lineTo(x, yEnd);
+          scopeCtx.stroke();
+
+          if (p.triggered) {
+            scopeCtx.fillStyle = isPos ? "#00f0b5" : "#ff6b4a";
+            scopeCtx.beginPath();
+            scopeCtx.arc(x, yEnd, 2.5, 0, Math.PI * 2);
+            scopeCtx.fill();
+          }
+        }
+      }
+
+      function renderLoop() {
+        drawScope();
+        requestAnimationFrame(renderLoop);
+      }
+
+      async function pushConfig(patch) {
+        try {
+          const res = await fetch("/api/config", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(patch),
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            setModeBadge(true, err.error || `HTTP ${res.status}`);
+            return;
+          }
+          const data = await res.json();
+          store.config = data.config;
+          store.state = data.state;
+          if (data.paused !== undefined) store.paused = Boolean(data.paused);
+          if (data.halted_by_cu !== undefined) store.haltedByCu = Boolean(data.halted_by_cu);
+          if (data.webhook) store.webhook = data.webhook;
+          setModeBadge(true, null);
+          syncConfigUI();
+          syncControlUI();
+          syncWebhookUI();
+          updateTelemetry();
+        } catch (err) {
+          setModeBadge(false, String(err));
+        }
+      }
+
+      async function postAction(path) {
+        try {
+          const res = await fetch(path, { method: "POST" });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            setModeBadge(true, err.error || `HTTP ${res.status}`);
+          }
+        } catch (err) {
+          setModeBadge(false, String(err));
+        }
+      }
+
+      el.wikiSelect.addEventListener("change", () => pushConfig({ wiki: el.wikiSelect.value }));
+      el.dividerSelect.addEventListener("change", () => pushConfig({ divider: Number(el.dividerSelect.value) }));
+      el.minDeltaSelect.addEventListener("change", () => pushConfig({ min_delta: Number(el.minDeltaSelect.value) }));
+      el.windowSelect.addEventListener("change", () => {
+        store.windowSec = Number(el.windowSelect.value);
+      });
+
+      el.pauseBtn.addEventListener("click", () => {
+        postAction(store.paused ? "/api/resume" : "/api/pause");
+      });
+      el.stepBtn.addEventListener("click", () => postAction("/api/step"));
+      el.resetBtn.addEventListener("click", () => postAction("/api/reset"));
+
+      el.connectCuBtn.addEventListener("click", () => {
+        pushConfig({
+          webhook_url: el.webhookInput.value.trim(),
+          trigger: el.triggerSelect.value,
+        });
+      });
+      el.webhookInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          el.connectCuBtn.click();
+        }
+      });
+      el.detachCuBtn.addEventListener("click", () => {
+        pushConfig({ webhook_url: null });
+      });
+      el.triggerSelect.addEventListener("change", () => {
+        pushConfig({ trigger: el.triggerSelect.value });
+      });
+
+      el.holdBtn.addEventListener("click", () => {
+        store.hold = !store.hold;
+        store.heldAt = store.hold ? serverNow() : null;
+        el.holdBtn.classList.toggle("hold-active", store.hold);
+        el.holdBtn.textContent = store.hold ? "RESUME SCOPE" : "HOLD SCOPE";
+        el.holdBanner.classList.toggle("visible", store.hold);
+      });
+
+      el.audioBtn.addEventListener("click", () => {
+        if (!store.audioCtx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (AC) store.audioCtx = new AC();
+        }
+        store.audioEnabled = !store.audioEnabled;
+        el.audioBtn.classList.toggle("active", store.audioEnabled);
+        el.audioBtn.textContent = store.audioEnabled ? "AUDIO ON" : "AUDIO OFF";
+      });
+
+      el.presentBtn.addEventListener("click", async () => {
+        const entering = !document.body.classList.contains("present-mode");
+        document.body.classList.toggle("present-mode", entering);
+        el.presentBtn.classList.toggle("active", entering);
+        el.presentBtn.textContent = entering ? "EXIT PRESENT" : "PRESENT";
+        if (entering && document.documentElement.requestFullscreen && !document.fullscreenElement) {
+          try {
+            await document.documentElement.requestFullscreen();
+          } catch (_) {}
+        } else if (!entering && document.fullscreenElement && document.exitFullscreen) {
+          try {
+            await document.exitFullscreen();
+          } catch (_) {}
+        }
+      });
+
+      document.addEventListener("fullscreenchange", () => {
+        if (!document.fullscreenElement && document.body.classList.contains("present-mode")) {
+          document.body.classList.remove("present-mode");
+          el.presentBtn.classList.remove("active");
+          el.presentBtn.textContent = "PRESENT";
+        }
+      });
+
+      // Connect SSE stream
+      const es = new EventSource("/events");
+
+      es.addEventListener("init", (ev) => {
+        const snap = JSON.parse(ev.data);
+        store.mode = snap.mode || "live";
+        store.paused = Boolean(snap.paused);
+        store.haltedByCu = Boolean(snap.halted_by_cu);
+        store.serverOffset = snap.server_time - Date.now() / 1000;
+        store.editsSeen = snap.edits_seen || 0;
+        store.config = snap.config;
+        store.state = snap.state;
+        if (snap.webhook) store.webhook = snap.webhook;
+        store.ticks = snap.ticks || [];
+        store.pulses = snap.pulses || [];
+        setModeBadge(true, snap.last_error || null);
+        syncConfigUI();
+        syncControlUI();
+        syncWebhookUI();
+        updateTelemetry();
+        renderFeedFull();
+        drawSpread();
+      });
+
+      es.addEventListener("pulse", (ev) => {
+        const pulse = JSON.parse(ev.data);
+        store.editsSeen = pulse.edits_seen ?? store.editsSeen + 1;
+        store.pulses.push(pulse);
+        if (store.pulses.length > 450) store.pulses.shift();
+        if (!pulse.triggered) {
+          store.state.edge_hits = pulse.progress;
+          updateTelemetry();
+        }
+        setModeBadge(true, null);
+      });
+
+      es.addEventListener("tick", (ev) => {
+        const payload = JSON.parse(ev.data);
+        const { state, webhook, ...tick } = payload;
+        store.state = state;
+        if (webhook) {
+          store.webhook = webhook;
+          syncWebhookUI();
+        }
+        store.ticks.push(tick);
+        if (store.ticks.length > 220) store.ticks.shift();
+        updateTelemetry();
+        prependFeedRow(tick);
+        drawSpread();
+        playEdgeTone(tick.edge);
+        setModeBadge(true, null);
+      });
+
+      es.addEventListener("config", (ev) => {
+        const data = JSON.parse(ev.data);
+        store.config = data.config;
+        store.state = data.state;
+        if (data.paused !== undefined) store.paused = Boolean(data.paused);
+        if (data.halted_by_cu !== undefined) store.haltedByCu = Boolean(data.halted_by_cu);
+        if (data.webhook) store.webhook = data.webhook;
+        syncConfigUI();
+        syncControlUI();
+        syncWebhookUI();
+        updateTelemetry();
+      });
+
+      es.addEventListener("webhook", (ev) => {
+        store.webhook = JSON.parse(ev.data);
+        syncWebhookUI();
+      });
+
+      es.addEventListener("control", (ev) => {
+        const data = JSON.parse(ev.data);
+        store.paused = Boolean(data.paused);
+        store.haltedByCu = Boolean(data.halted_by_cu);
+        if (data.config) store.config = data.config;
+        if (data.state) store.state = data.state;
+        if (data.webhook) store.webhook = data.webhook;
+        setModeBadge(true, null);
+        syncControlUI();
+        syncWebhookUI();
+        updateTelemetry();
+      });
+
+      es.addEventListener("reset", (ev) => {
+        const snap = JSON.parse(ev.data);
+        store.paused = Boolean(snap.paused);
+        store.haltedByCu = Boolean(snap.halted_by_cu);
+        store.editsSeen = snap.edits_seen || 0;
+        store.config = snap.config;
+        store.state = snap.state;
+        if (snap.webhook) store.webhook = snap.webhook;
+        store.ticks = [];
+        store.pulses = [];
+        setModeBadge(true, null);
+        syncConfigUI();
+        syncControlUI();
+        syncWebhookUI();
+        updateTelemetry();
+        renderFeedFull();
+        drawSpread();
+      });
+
+      es.addEventListener("status", (ev) => {
+        const data = JSON.parse(ev.data);
+        setModeBadge(true, data.error || null);
+      });
+
+      es.onerror = () => {
+        setModeBadge(false, "Waiting for server…");
+      };
+
+      const ro = new ResizeObserver(() => {
+        drawSpread();
+      });
+      ro.observe(el.spreadCanvas.parentElement);
+
+      requestAnimationFrame(renderLoop);
+    })();
+  </script>
+</body>
+</html>
