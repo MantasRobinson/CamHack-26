@@ -75,7 +75,50 @@ def main(argv=None) -> None:
     y.add_argument("--budget", type=int, default=9000, help="quota units to allow")
     y.add_argument("--style", default="immediate", choices=["immediate", "memory"])
     y.add_argument("--anyone-controls", action="store_true", help="let any viewer !run/!pause")
+    sv = sub.add_parser("serve", help="run the TWITCH_IN HTTP latch service on port 8005")
+    sv.add_argument("--channel", default=None, help="Twitch channel name (or set TWITCH_CHANNEL)")
+    sv.add_argument("--fake", action="store_true", help="offline HTTP-injectable latch (/fake/push)")
+    sv.add_argument("--host", default="127.0.0.1")
+    sv.add_argument("--port", type=int, default=int(os.environ.get("INPUT_PORT", "8005")))
+    sv.add_argument("--cooldown", type=float, default=5.0)
+    sv.add_argument("--anyone-controls", action="store_true")
+    sv.add_argument("--sync-timeout", type=float, default=90.0)
     args = p.parse_args(argv)
+
+    if args.cmd == "serve":
+        from pathlib import Path
+
+        import uvicorn
+
+        from .server import InputService, create_app
+
+        env_path = Path(__file__).resolve().parents[1] / ".env"
+        if env_path.is_file():
+            try:
+                from dotenv import load_dotenv
+
+                load_dotenv(env_path, override=False)
+            except ImportError:
+                pass
+
+        channel = args.channel or os.environ.get("TWITCH_CHANNEL", "").strip()
+        if not args.fake and not channel:
+            sys.exit("Pass --channel <name> (or set TWITCH_CHANNEL), or pass --fake for offline mode.")
+        service = InputService(
+            channel=channel or None,
+            fake=args.fake,
+            cooldown=args.cooldown,
+            anyone_controls=args.anyone_controls,
+            default_sync_timeout_s=args.sync_timeout,
+        )
+        print(
+            f"[chatinput] TWITCH_IN on http://{args.host}:{args.port} "
+            f"mode={service.mode}" + (f" channel={service.channel}" if service.channel else ""),
+            file=sys.stderr,
+            flush=True,
+        )
+        uvicorn.run(create_app(service), host=args.host, port=args.port, log_level="warning")
+        return
 
     if args.cmd == "fake":
         from .fake import StdinSource
