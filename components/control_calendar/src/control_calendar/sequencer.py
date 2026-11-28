@@ -70,8 +70,10 @@ class Machine:
         trace_scale: float = 60.0,
         trace_start: str = "2001-01-08",
         log=print,
+        clock_link=None,
     ) -> None:
         self.rom = rom
+        self.clock_link = clock_link  # adapters.clock.ClockLink when the clock is Wikipedia
         self.subs = subs
         self._emit = emit or (lambda _t, _d: None)
         self.sync_mode = sync_mode
@@ -116,12 +118,14 @@ class Machine:
             "input": lambda _a, c: self.subs.input.read(sync_mode=c.sync_mode),
             "disk_sector": lambda _a, _c: self.subs.disk.read_sector(),
             "disk_data": lambda _a, c: self.subs.disk.read_data(sync_mode=c.sync_mode),
+            "vram": lambda a, c: self.subs.vram.read(a, c.sync_mode, c.cycle_id),
         }
         self._writers = {
             "ram": lambda a, v, c: self.subs.memory.write(a, v, sync_mode=c.sync_mode),
             "output": lambda _a, v, c: self.subs.output.write(v, c.sync_mode, c.cycle_id),
             "disk_sector": lambda _a, v, _c: self.subs.disk.write_sector(v),
             "disk_data": lambda _a, v, c: self.subs.disk.write_data(v, sync_mode=c.sync_mode),
+            "vram": lambda a, v, c: self.subs.vram.write(a, v, c.sync_mode, c.cycle_id),
         }
 
     # ---- events ----------------------------------------------------------------------------
@@ -488,6 +492,7 @@ class Machine:
             if self.state == "halted":
                 raise CuError("HALTED", "machine is halted: reset or load first")
             self.state = "running"
+            self._resume_clock()
         elif action == "pause":
             if self.state != "halted":
                 self.state = "paused"
@@ -505,6 +510,11 @@ class Machine:
         else:
             raise CuError("BAD_REQUEST", f"unknown action {action!r}")
         return None
+
+    def _resume_clock(self) -> None:
+        """The clock pauses itself when we report HLT; `run` starts it again (best effort)."""
+        if self.clock == "wikipedia" and self.clock_link is not None:
+            self.log(f"[cu] run: Wikipedia clock {self.clock_link.resume()}")
 
     def _reset(self) -> None:
         self.wait_idle(timeout_s=60.0)

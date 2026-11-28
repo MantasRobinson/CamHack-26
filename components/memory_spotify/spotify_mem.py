@@ -58,8 +58,14 @@ for _b in range(256):
     HEX_TO_BYTE[str(_b)] = _b
 
 MAX_BANK_SIZE = 50
-ADDR_TO_SLOTS: tuple[tuple[int, int], ...] = tuple((2 * i, 2 * i + 1) for i in range(MAX_BANK_SIZE))
-INSTR_TO_BYTES: tuple[tuple[int, int], ...] = tuple((2 * k, 2 * k + 1) for k in range(MAX_BANK_SIZE))
+# The ROM is its own playlist and may be longer than a RAM bank: up to 256 instructions (the
+# whole PC range) = 512 bytes = 1024 tracks, written and read in pages of SPOTIFY_PAGE tracks.
+MAX_ROM_SIZE = 512
+SPOTIFY_PAGE = 100
+ADDR_TO_SLOTS: tuple[tuple[int, int], ...] = tuple((2 * i, 2 * i + 1) for i in range(MAX_ROM_SIZE))
+INSTR_TO_BYTES: tuple[tuple[int, int], ...] = tuple(
+    (2 * k, 2 * k + 1) for k in range(MAX_ROM_SIZE // 2)
+)
 ADDR_NEXT: tuple[int, ...] = tuple(i + 1 for i in range(256))
 HEX_NIBBLES: tuple[str, ...] = tuple(f"0x{n:X}" for n in range(16))
 MOCK_LUT_METADATA: tuple[dict[str, Any], ...] = tuple(
@@ -433,6 +439,7 @@ class MockBank:
 class ServiceConfig:
     memory_layout: str = "split"
     bank_size: int = 48
+    rom_size: int = MAX_ROM_SIZE  # bytes of ROM (split layout); 2 per instruction
     mock_mode: bool = False
     sync_mode: str = "SYNC"
     min_request_interval_ms: int = 350
@@ -461,6 +468,10 @@ class ServiceConfig:
         if not (2 <= bank_size <= MAX_BANK_SIZE):
             raise ValueError(f"BANK_SIZE must be between 2 and {MAX_BANK_SIZE}, got {bank_size}")
 
+        rom_size = int(os.environ.get("ROM_SIZE", str(MAX_ROM_SIZE)))
+        if not (2 <= rom_size <= MAX_ROM_SIZE) or rom_size % 2:
+            raise ValueError(f"ROM_SIZE must be even, 2..{MAX_ROM_SIZE} bytes, got {rom_size}")
+
         sync_mode = os.environ.get("SYNC_MODE", "SYNC").strip().upper()
         if sync_mode not in {"SYNC", "ASYNC"}:
             sync_mode = "SYNC"
@@ -473,6 +484,7 @@ class ServiceConfig:
         return cls(
             memory_layout=layout,
             bank_size=bank_size,
+            rom_size=rom_size,
             mock_mode=mock_mode,
             sync_mode=sync_mode,
             min_request_interval_ms=int(os.environ.get("MIN_REQUEST_INTERVAL_MS", "350")),
@@ -597,7 +609,7 @@ class SpotifyMemoryService:
         limit = (
             self.active_ram_size
             if (bank == "ram" or self.config.memory_layout == "unified")
-            else self.config.bank_size
+            else self.config.rom_size
         )
         if not 0 <= addr < limit:
             max_valid = limit - 1
@@ -634,7 +646,7 @@ class SpotifyMemoryService:
         limit = (
             self.active_ram_size
             if self.config.memory_layout == "unified"
-            else self.config.bank_size
+            else self.config.rom_size
         )
         max_valid_pc = (limit // 2) - 1
         if not (0 <= pc <= max_valid_pc):
@@ -848,14 +860,26 @@ class SpotifyMemoryService:
             resp = await self._spotify_request(
                 "GET",
                 f"/playlists/{pid}/items",
-                params={"limit": 100, "offset": 0},
+                params={"limit": SPOTIFY_PAGE, "offset": 0},
             )
             data = resp.json()
             uris = self._extract_item_uris(data)
             snap = data.get("snapshot_id")
+            if bank_key == "rom":  # the ROM can be longer than one page: read the rest
+                page = uris
+                while len(page) == SPOTIFY_PAGE and len(uris) < 2 * self.config.rom_size:
+                    more = await self._spotify_request(
+                        "GET",
+                        f"/playlists/{pid}/items",
+                        params={"limit": SPOTIFY_PAGE, "offset": len(uris)},
+                    )
+                    page = self._extract_item_uris(more.json())
+                    uris.extend(page)
             if need_snapshot and not snap:
                 snap = await self._get_bank_snapshot_id(bank_key, sync_mode=mode)
             expected = self.config.bank_size * 2
+            if bank_key == "rom":  # at least a bank's worth, at most the ROM size
+                expected = min(max(expected, len(uris)), 2 * self.config.rom_size)
             if len(uris) < expected:
                 uris.extend([SPOTIFY_LUT[0]] * (expected - len(uris)))
             else:
@@ -897,11 +921,19 @@ class SpotifyMemoryService:
 
         pid = self._playlist_id_for_key(bank_key)
         try:
+            # One request takes at most SPOTIFY_PAGE tracks: the first page replaces the
+            # playlist, the rest are appended in order (only a long ROM needs more than one).
             resp = await self._spotify_request(
                 "PUT",
                 f"/playlists/{pid}/items",
-                json_body={"uris": tracks},
+                json_body={"uris": tracks[:SPOTIFY_PAGE]},
             )
+            for start in range(SPOTIFY_PAGE, len(tracks), SPOTIFY_PAGE):
+                resp = await self._spotify_request(
+                    "POST",
+                    f"/playlists/{pid}/items",
+                    json_body={"uris": tracks[start : start + SPOTIFY_PAGE]},
+                )
             data = resp.json() if resp.content else {}
             new_snap = str(data.get("snapshot_id", ""))
             self._last_written_snap[bank_key] = new_snap or None
@@ -989,7 +1021,7 @@ class SpotifyMemoryService:
         else:
             role = target
         bank_key = self._effective_bank_key(role)
-        active_limit = self.active_ram_size if bank_key == "ram" else self.config.bank_size
+        active_limit = self.active_ram_size if bank_key == "ram" else self.config.rom_size
 
         if len(raw_bytes) > active_limit:
             raise HTTPException(
@@ -1035,8 +1067,12 @@ class SpotifyMemoryService:
                 )
             normalized.append(b)
 
-        bank0_bytes = normalized[: self.config.bank_size]
-        bank0_padded = bank0_bytes + [0] * (self.config.bank_size - len(bank0_bytes))
+        # RAM: one bank (plus bank 1 below). ROM: the whole program, padded to at least a bank.
+        bank0_len = self.config.bank_size
+        if bank_key == "rom":
+            bank0_len = max(self.config.bank_size, len(normalized))
+        bank0_bytes = normalized[:bank0_len]
+        bank0_padded = bank0_bytes + [0] * (bank0_len - len(bank0_bytes))
         tracks0 = [uri for b in bank0_padded for uri in BYTE_TO_TRACKS[b]]
         if bank_key == "rom":
             self._rom_cache = None
@@ -1102,10 +1138,16 @@ class SpotifyMemoryService:
             s0_hi, s0_lo = ADDR_TO_SLOTS[b0_addr]
             s1_hi, s1_lo = ADDR_TO_SLOTS[b1_addr]
 
-        opcode = self._decode_byte(tracks0[s0_hi], tracks0[s0_lo])
-        operand = self._decode_byte(tracks1[s1_hi], tracks1[s1_lo])
+        # Past the end of the loaded program the ROM reads as zero tracks (NOP), like erased ROM.
+        instr_tracks = [
+            tracks0[s0_hi] if s0_hi < len(tracks0) else SPOTIFY_LUT[0],
+            tracks0[s0_lo] if s0_lo < len(tracks0) else SPOTIFY_LUT[0],
+            tracks1[s1_hi] if s1_hi < len(tracks1) else SPOTIFY_LUT[0],
+            tracks1[s1_lo] if s1_lo < len(tracks1) else SPOTIFY_LUT[0],
+        ]
+        opcode = self._decode_byte(instr_tracks[0], instr_tracks[1])
+        operand = self._decode_byte(instr_tracks[2], instr_tracks[3])
         mnemonic, op_class = OPCODE_META.get(opcode, ("ILLEGAL", "ILLEGAL"))
-        instr_tracks = [tracks0[s0_hi], tracks0[s0_lo], tracks1[s1_hi], tracks1[s1_lo]]
 
         completed_ms = int(time.time() * 1000)
         self._emit_telemetry(
@@ -1228,6 +1270,12 @@ class SpotifyMemoryService:
             "failover_mock": self.failover_mock,
         }
 
+    def _bank0_bytes(self, bank_key: str, tracks: list[str]) -> int:
+        """Bytes to decode from a bank's tracks: a RAM bank is fixed, the ROM is as long as it is."""
+        if bank_key == "rom":
+            return min(len(tracks) // 2, self.config.rom_size)
+        return self.config.bank_size
+
     async def dump_bank(
         self,
         bank: Literal["ram", "rom"] = "ram",
@@ -1245,7 +1293,7 @@ class SpotifyMemoryService:
             if t0 is not None and (not has_bank1 or t1 is not None):
                 decoded = [
                     self._decode_byte(t0[slot_hi], t0[slot_lo])
-                    for slot_hi, slot_lo in ADDR_TO_SLOTS[: self.config.bank_size]
+                    for slot_hi, slot_lo in ADDR_TO_SLOTS[: self._bank0_bytes(bank_key, t0)]
                 ]
                 all_tracks = list(t0)
                 if has_bank1 and t1 is not None:
@@ -1274,7 +1322,7 @@ class SpotifyMemoryService:
 
         decoded = [
             self._decode_byte(tracks[slot_hi], tracks[slot_lo])
-            for slot_hi, slot_lo in ADDR_TO_SLOTS[: self.config.bank_size]
+            for slot_hi, slot_lo in ADDR_TO_SLOTS[: self._bank0_bytes(bank_key, tracks)]
         ]
         all_tracks = list(tracks)
 
@@ -1492,6 +1540,7 @@ def create_app(
             "mock_mode": service.config.mock_mode,
             "failover_mock": service.failover_mock,
             "bank_size": service.config.bank_size,
+            "rom_size": service.config.rom_size,
             "active_ram_size": service.active_ram_size,
             "bank1_configured": bool(service.config.ram_bank1_playlist_id),
             "snapshot_id": snap,

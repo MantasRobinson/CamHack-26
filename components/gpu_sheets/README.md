@@ -9,6 +9,13 @@ The CPU's output becomes GPU commands written as rows in a Google Sheet (the com
 buffer). The GPU reads them, renders, and paints the framebuffer into a second tab, one cell
 per pixel. Contract and the FPGA UART protocol: [docs/interfaces/gpu_sheets.md](../../docs/interfaces/gpu_sheets.md).
 
+**Tile map (memory-mapped VRAM):** CPU addresses 0x80..0xFF are 16 × 8 tiles of 4 × 3 px.
+`TILE addr v` / `TFILL addr w h v` store tile bytes and paint them; a third tab, `tiles`, holds
+the tile bytes as hex text, and `POST /vram/read` reads one back from that tab (SYNC waits for
+queued writes first; ASYNC can return a stale byte). To change a tile live, add a `commands` row
+(`TILE`, `0x95,4`, `queued`) or type `TILE 0x95 4` in the viewer; a hand edit to `tiles` itself
+only lasts until the next tile command rewrites the tab.
+
 ## Run
 
 ```powershell
@@ -31,7 +38,7 @@ Needs `google-auth` for the Sheet (`pip install google-auth`) and `pyserial` for
    out of git (put it next to `.env`).
 3. Create a Google Sheet, copy its id from the URL (`/spreadsheets/d/<ID>/edit`), and **share it
    with the service account's email as an Editor**.
-4. Start the service: it creates the `commands` and `vram` tabs and sizes the cells into pixels.
+4. Start the service: it creates the `commands`, `vram` and `tiles` tabs and sizes the `vram` cells into pixels.
 
 Env vars instead of flags: `GPU_SHEETS_ID`, `GPU_SHEETS_CREDENTIALS`, `GPU_FPGA_PORT`, `GPU_PORT`.
 
@@ -41,8 +48,16 @@ In the viewer, type `CLEAR 1`, `PUTC 0x48`, `PUTC 0x49`, `FLIP`, or switch to si
 watch every draw land immediately (tearing). From the computer: the control unit sends each
 output byte as `POST /gpu` (e.g. `{"op": "PUTN", "data": "0x2A"}` then `{"op": "FLIP"}`; `PUTC` for text) and it is drawn too.
 
+Tiles: `TFILL 0x80 16 8 4` (all wall), `TFILL 0x91 14 6 0` (empty playfield), `TILE 0xA5 2` (a head),
+`FLIP`. Read one back:
+
+```powershell
+curl -X POST http://127.0.0.1:8007/vram/read -d '{\"addr\": \"0xA5\", \"sync_mode\": \"SYNC\"}'
+```
+
 ## Tests
 
 ```
 .venv\Scripts\python -m pytest -q components/gpu_sheets/tests
+.venv\Scripts\python -m pytest -q components/gpu_sheets/fpga/sim     # Verilog vs emulator (pip install yowasp-yosys ziglang)
 ```

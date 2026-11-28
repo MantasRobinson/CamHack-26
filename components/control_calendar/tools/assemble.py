@@ -4,6 +4,8 @@ Offline tools may use arithmetic; the control unit never runs this at run time.
 
     python tools/assemble.py programs/fib.asm          # writes programs/fib.json
     python tools/assemble.py --all                     # every programs/*.asm
+
+Syntax: `label: OP operands ; comment`, and `NAME = value` constants usable wherever a byte is.
 """
 
 from __future__ import annotations
@@ -52,6 +54,11 @@ def assemble(source: str) -> list[list[str]]:
     labels: dict[str, int] = {}
     for line_no, raw in enumerate(source.splitlines(), 1):
         text = raw.split(";", 1)[0].strip()
+        if m := re.fullmatch(r"([A-Za-z_]\w*)\s*=\s*(\S+)", text):  # constant: NAME = value
+            if m.group(1) in labels or m.group(1).upper() in OPS:
+                raise AsmError(f"line {line_no}: cannot define {m.group(1)!r}")
+            labels[m.group(1)] = _byte(m.group(2), labels, line_no)
+            continue
         while (m := re.match(r"([A-Za-z_]\w*):\s*(.*)", text)) and m.group(1).upper() not in OPS:
             if m.group(1) in labels:
                 raise AsmError(f"line {line_no}: duplicate label {m.group(1)!r}")
@@ -88,7 +95,7 @@ def assemble_file(path: Path) -> Path:
     words = assemble(path.read_text(encoding="utf-8"))
     out = path.with_suffix(".json")
     doc = {"name": path.stem, "source": path.name, "words": words}
-    out.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+    out.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8", newline="\n")  # LF on every OS
     return out
 
 

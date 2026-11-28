@@ -5,6 +5,8 @@ Tabs:
             The CPU side appends rows ("queued"); the GPU side executes them and marks
             them "done". This is the clock-domain crossing between the app CPU and the FPGA.
   vram      the framebuffer: WIDTH x HEIGHT cells, each cell's background colour is a pixel.
+  tiles     the tile map: 16 x 8 cells, each holding one tile byte as hex text ("0x04"),
+            written after every tile command. The CPU's VRAM reads come from here.
 
 Google allows about 60 reads and 60 writes a minute per user, so every request goes
 through one throttle, and each poll's status marks and VRAM repaint are one write.
@@ -16,12 +18,17 @@ import re
 import threading
 import time
 
-from .gpu import HEIGHT, PALETTE, WIDTH
+from .gpu import HEIGHT, NTILES, PALETTE, TILE_BASE, TILE_COLS, TILE_ROWS, WIDTH
 
 API = "https://sheets.googleapis.com/v4/spreadsheets"
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 HEADER = ["seq", "op", "args", "status", "issued_ms", "done_ms", "note"]
 _ROW = re.compile(r"!A(\d+)")
+HEX = [f"0x{b:02X}" for b in range(256)]
+# tile address -> index in tile memory, and -> its cell in the "tiles" tab (fixed tables)
+TILE_INDEX = {TILE_BASE + i: i for i in range(NTILES)}
+TILE_A1 = {TILE_BASE + r * TILE_COLS + c: f"{'ABCDEFGHIJKLMNOP'[c]}{r + 1}"
+           for r in range(TILE_ROWS) for c in range(TILE_COLS)}
 
 
 class SheetError(Exception):
@@ -41,6 +48,7 @@ class MemorySheet:
     def __init__(self):
         self.rows: list[list] = [HEADER[:]]
         self.vram = [[0] * WIDTH for _ in range(HEIGHT)]
+        self.tiles = [HEX[0]] * NTILES      # cell text, as the Sheet would hold it
         self.writes = self.reads = 0
         self._lock = threading.Lock()
 
@@ -58,7 +66,8 @@ class MemorySheet:
             self.reads += 1
             return [(i + 1, r[:]) for i, r in enumerate(self.rows) if i and r[3] == "queued"]
 
-    def commit(self, done: list[tuple[int, str, int]], framebuffer: list[list[int]] | None) -> None:
+    def commit(self, done: list[tuple[int, str, int]], framebuffer: list[list[int]] | None,
+               tiles: list[int] | None = None) -> None:
         with self._lock:
             self.writes += 1
             for row_no, status, done_ms in done:
@@ -66,6 +75,13 @@ class MemorySheet:
                 self.rows[row_no - 1][5] = str(done_ms)
             if framebuffer is not None:
                 self.vram = [r[:] for r in framebuffer]
+            if tiles is not None:
+                self.tiles = [HEX[t] for t in tiles]
+
+    def read_tile(self, addr: int) -> str:
+        with self._lock:
+            self.reads += 1
+            return self.tiles[TILE_INDEX[addr]]
 
 
 class GoogleSheet:
@@ -94,6 +110,7 @@ class GoogleSheet:
         self._lock = threading.Lock()
         self.vram_sheet_id: int | None = None
         self.command_sheet_id: int | None = None
+        self.tiles_sheet_id: int | None = None
 
     @property
     def url(self) -> str:
@@ -109,7 +126,11 @@ class GoogleSheet:
                 wait = self._last + self.min_interval_s - time.monotonic()
                 if wait > 0:
                     time.sleep(wait)
-                r = self.session.request(method, f"{self.api}/{self.id}{path}", timeout=30, **kw)
+                try:
+                    r = self.session.request(method, f"{self.api}/{self.id}{path}", timeout=30, **kw)
+                except OSError as e:   # requests' network errors: a Wi-Fi blip mustn't kill the worker
+                    self._last = time.monotonic()
+                    raise SheetError(f"{method} {path}: {e}") from e
                 self._last = time.monotonic()
                 if r.status_code == 429:
                     time.sleep(30)
@@ -134,6 +155,9 @@ class GoogleSheet:
         if "vram" not in tabs:
             adds.append({"addSheet": {"properties": {"title": "vram", "gridProperties": {
                 "rowCount": HEIGHT, "columnCount": WIDTH, "hideGridlines": True}}}})
+        if "tiles" not in tabs:
+            adds.append({"addSheet": {"properties": {"title": "tiles", "gridProperties": {
+                "rowCount": TILE_ROWS, "columnCount": TILE_COLS}}}})
         if adds:
             reply = self._req("POST", ":batchUpdate", write=True, json={"requests": adds})
             for rep in reply.get("replies", []):
@@ -141,6 +165,7 @@ class GoogleSheet:
                 tabs[p.get("title")] = p.get("sheetId")
         self.vram_sheet_id = tabs["vram"]
         self.command_sheet_id = tabs["commands"]
+        self.tiles_sheet_id = tabs["tiles"]
         self._req("PUT", "/values/commands!A1:G1?valueInputOption=RAW", write=True,
                   json={"values": [HEADER]})
         # square pixels, no gridlines
@@ -175,7 +200,8 @@ class GoogleSheet:
                 out.append((i + 2, row))
         return out
 
-    def commit(self, done: list[tuple[int, str, int]], framebuffer: list[list[int]] | None) -> None:
+    def commit(self, done: list[tuple[int, str, int]], framebuffer: list[list[int]] | None,
+               tiles: list[int] | None = None) -> None:
         def cell(row_no: int, col: int, text: str) -> dict:
             return {"updateCells": {
                 "range": {"sheetId": self.command_sheet_id, "startRowIndex": row_no - 1,
@@ -192,5 +218,19 @@ class GoogleSheet:
                 "rows": [{"values": [{"userEnteredFormat": {"backgroundColor": _rgb(c)}} for c in row]}
                          for row in framebuffer],
                 "fields": "userEnteredFormat.backgroundColor"}})
+        if tiles is not None:
+            requests.append({"updateCells": {
+                "range": {"sheetId": self.tiles_sheet_id, "startRowIndex": 0, "endRowIndex": TILE_ROWS,
+                          "startColumnIndex": 0, "endColumnIndex": TILE_COLS},
+                "rows": [{"values": [{"userEnteredValue": {"stringValue": HEX[t]}}
+                                     for t in tiles[r * TILE_COLS:(r + 1) * TILE_COLS]]}
+                         for r in range(TILE_ROWS)],
+                "fields": "userEnteredValue"}})
         if requests:
             self._req("POST", ":batchUpdate", write=True, json={"requests": requests})
+
+    def read_tile(self, addr: int) -> str:
+        """One tile byte, read from the Sheet itself (so a stale or hand-edited cell is what the CPU sees)."""
+        reply = self._req("GET", f"/values/tiles!{TILE_A1[addr]}", write=False)
+        values = reply.get("values") or [[""]]
+        return str((values[0] or [""])[0]).strip()

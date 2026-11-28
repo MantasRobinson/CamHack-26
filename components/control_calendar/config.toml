@@ -6,7 +6,7 @@ sync_mode = "SYNC"        # SYNC | ASYNC
 clock = "manual"          # manual | wikipedia
 trace_scale = 60.0        # calendar seconds per real second (1 s -> 1 min)
 trace_start = "2001-01-08"
-mock = []                 # any of "memory", "disk", "input", "output"
+mock = []                 # any of "memory", "disk", "input", "output", "vram"
 mock_latency_s = 0.0      # per mock-memory access; > 0 makes ASYNC races easier to see
 
 [urls]
@@ -15,6 +15,8 @@ memory = "http://127.0.0.1:8003"
 disk = "http://127.0.0.1:8004"
 input = "http://127.0.0.1:8005"
 output = "http://127.0.0.1:8006"
+clock = "http://127.0.0.1:8765"   # wikiclock --ui; `run` calls its /api/resume
+vram = "http://127.0.0.1:8007"     # gpu_sheets: the GPU tile map at 0x80..0xFF
 
 [calendar]
 credentials = "secrets/credentials.json"

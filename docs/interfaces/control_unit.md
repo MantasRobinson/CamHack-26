@@ -76,7 +76,10 @@ Read from Calendar (one `events.list` over the ROM week), never from `microcode.
 {"action": "run" | "pause" | "step" | "reset" | "load", "program": "fib_short", "sync_mode": "ASYNC"}
 ```
 
-- `run`: state `running`; clock ticks are accepted.
+- `run`: state `running`; clock ticks are accepted. With `clock: "wikipedia"` it also calls the
+  clock's `POST {urls.clock}/api/resume` (default `http://127.0.0.1:8765`), because the clock
+  pauses itself when the CU reports HLT. Best effort: if the clock is unreachable, `run` still
+  succeeds and the CU logs `Wikipedia clock not resumed: ...`.
 - `pause`: state `paused`; ticks are refused (`reason: "not_running"`), in-flight cycles finish.
 - `step`: issues one manual tick (any state except `halted`), same path as `POST /tick`.
 - `reset`: PC ← 0x00 and RAM cleared, through the memory subsystem; counters and outputs cleared;
@@ -145,7 +148,7 @@ Error codes (in `error` messages and `POST /control` errors):
 | `DECODE_FAILED`  | the Calendar cell is missing, duplicated or unparseable |
 | `BAD_REGISTER`   | register field 4..F, or byte 1 not 0x00..0x03 where a register is expected |
 | `BAD_MODE`       | DSK mode not 0x00/0x01 |
-| `BAD_ADDRESS`    | address not mapped (RAM is 0x00..0x1F, MMIO 0x20..0x23) or wrong direction (read 0x21) |
+| `BAD_ADDRESS`    | address not mapped (RAM is 0x00..0x1F, MMIO 0x20..0x23 and VRAM 0x80..0xFF) or wrong direction (read 0x21) |
 | `ALU_ERROR`      | the ALU returned an error (its code is in the message); no value is used |
 | `SUBSYSTEM_DOWN` | an adapter could not reach its component |
 | `CALENDAR_ERROR` | Calendar API failure after backoff |
@@ -183,7 +186,9 @@ Per instruction: 2 reads (decode `events.list`, `PC_INC` `events.instances`; jum
 
 - **Clock (`wikiclock/`)**: run it with `--webhook http://localhost:8000/tick --trigger rising`.
   Its dispatcher is single-slot and waits for the HTTP response, so `/tick` replies at once and
-  the CU does its own gating. The CU replies `halted: true` after HLT, which pauses the clock.
+  the CU does its own gating. The CU replies `halted: true` after HLT, which pauses the clock;
+  the next `POST /control {"action": "run"}` resumes it (`/api/resume`), so `load` + `run` works
+  without touching the clock UI.
   Its UI port is 8765, not 8001 as in CONVENTIONS.md.
 - **Memory (`memory_spotify`)**: no service exists yet; the CU uses a mock. The CU needs:
   `GET /fetch/{pc}` → `{"word": ["0x61", "0x00"]}` (PC counts instructions; ROM tracks
@@ -196,6 +201,10 @@ Per instruction: 2 reads (decode `events.list`, `PC_INC` `events.instances`; jum
 - **Input**: no service exists yet (`chatinput/` is a library); mocked. Needed:
   `GET /latch` → `{"data", "ready": bool}` (ready = IRQ) and `POST /latch/read` (consumes it).
 - **Output (`output_strava`)**: live, `POST /render` on 8006; works with `serve --dry-run`.
+- **VRAM (`gpu_sheets`, 0x80..0xFF)**: live on 8007 (`urls.vram`), mockable as `vram`. A write is
+  `POST /gpu {"op": "TILE", "args": [addr, data]}`, then `FLIP` if `GET /health` says the GPU is
+  double buffered (`sync_mode: SYNC`); a read is `POST /vram/read {addr, sync_mode}` → `{data}`.
+  Contract: [gpu_sheets.md](gpu_sheets.md).
 - **Still naming `N8N_CU`**: `docs/interfaces/alu.md` and `docs/interfaces/output_strava.md`
   examples (both accept any `src`, so nothing breaks).
 - **Old ISA still emitted**: `cpu/` (reference emulator and assembler) and `chatinput/compiler.py`

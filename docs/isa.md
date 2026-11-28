@@ -27,9 +27,10 @@ Google Calendar; the arithmetic is done by the Google Maps ALU ([interfaces/alu.
 | 0x21 | output port | MMIO, write |
 | 0x22 | disk sector | MMIO, read/write |
 | 0x23 | disk data | MMIO, read/write (the byte at the current sector) |
+| 0x80..0xFF | VRAM | MMIO, read/write: the GPU's tile map in Google Sheets, 16 × 8 tiles; high nibble 8..F = row, low nibble = column ([interfaces/gpu_sheets.md](interfaces/gpu_sheets.md)) |
 
 Program (ROM) and data (RAM) are separate (Harvard): instructions are fetched by PC from the ROM
-playlist, data lives in the RAM playlist. Any other address is `BAD_ADDRESS`.
+playlist, data lives in the RAM playlist. Any other address (0x24..0x7F) is `BAD_ADDRESS`.
 
 ## Instructions
 
@@ -37,8 +38,8 @@ playlist, data lives in the RAM playlist. Any other address is `BAD_ADDRESS`.
 |----|----------|-----------|-------|--------|-------|
 | 0 | `NOP` | - | - | nothing | - |
 | 1 | `LDI Rd, imm` | Rd | imm | Rd ← imm | - |
-| 2 | `LD Rd, addr` | Rd | addr | Rd ← M[addr] (device if 0x20..0x23) | - |
-| 3 | `ST Rs, addr` | Rs | addr | M[addr] ← Rs (device if 0x20..0x23) | - |
+| 2 | `LD Rd, addr` | Rd | addr | Rd ← M[addr] (device if 0x20..0x23 or 0x80..0xFF) | - |
+| 3 | `ST Rs, addr` | Rs | addr | M[addr] ← Rs (device if 0x20..0x23 or 0x80..0xFF) | - |
 | 4 | `LDP Rd, Rs` | Rd | Rs | Rd ← M[Rs] | - |
 | 5 | `STP Rd, Rs` | Rd | Rs | M[Rd] ← Rs | - |
 | 6 | `ADD Rd, Rs` | Rd | Rs | Rd ← Rd + Rs (Maps ALU) | Z, C; N=0 |
@@ -82,7 +83,9 @@ column). The control unit executes the lines in order; it holds per-instruction 
 
 - A line may start with a guard `?MODE=0x00`: it runs only when byte 1 is exactly that string
   (used by DSK; any other mode is `BAD_MODE`).
-- `MEM_READ`/`MEM_WRITE` on 0x20..0x23 are routed to the devices by the memory-map table.
+- `MEM_READ`/`MEM_WRITE` on 0x20..0x23 and 0x80..0xFF are routed to the devices by the memory-map
+  table. A VRAM write is the GPU's `TILE` command (plus `FLIP` when the GPU is double buffered); a
+  VRAM read comes back from the Sheet's `tiles` tab. `LDP`/`STP` reach it like any other address.
 - JZ and JN have no flag test in code: the Z1 (or N1) column's cell says `PC_LOAD ADDR`, the other
   columns say `PC_INC`. The flags only choose which calendar day is read.
 ## PC incrementer (Google Calendar)

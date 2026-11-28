@@ -105,7 +105,8 @@ Without `secrets/credentials.json`, every command falls back to an in-memory fak
 .venv/Scripts/python tools/load_program.py fib_short    # or POST /control {"action": "load"}
 # then press Step on the dashboard, or: POST /control {"action": "step"}
 
-# Wikipedia clock instead of the Step button:
+# Wikipedia clock instead of the Step button (it pauses itself on HLT; `run` resumes it
+# through [urls] clock in config.toml, so load + run works without the clock UI):
 .venv/Scripts/python -m control_calendar serve --mock memory,disk,input --clock wikipedia
 python -m wikiclock --webhook http://localhost:8000/tick --trigger rising     # from the repo root
 
@@ -113,7 +114,7 @@ python -m wikiclock --webhook http://localhost:8000/tick --trigger rising     # 
 .venv/Scripts/python -m control_calendar smoke --program fib_short --mock memory,disk,input,output
 ```
 
-- `--mock` takes any of `memory,disk,input,output`. Mocks are labelled in `/health`, the logs, trace
+- `--mock` takes any of `memory,disk,input,output,vram`. Mocks are labelled in `/health`, the logs, trace
   descriptions and every `/ws` message. Mock memory holds 32 bytes of RAM plus the loaded program;
   that is the only data state in our code, and only in mock mode. `POST /mock/input {"data": "0x2A"}`
   feeds the mock input latch.
@@ -127,6 +128,41 @@ The CU loads only the committed JSON.
 
 - `fib.asm`: 14 Fibonacci terms, 0 to 233 (`... 0x90 0xE9`).
 - `fib_short.asm`: the same program with the counter at 5 (`0x00 0x01 0x01 0x02 0x03`).
+- `snake.asm`: Snake on the GPU's tile map (VRAM 0x80..0xFF). See below.
+
+Constants: `NAME = value` lines, usable wherever a byte is.
+
+## Snake
+
+`snake.asm` is 44 instructions. The board is the GPU's tile map in Google Sheets, memory-mapped at
+0x80..0xFF (16 × 8 tiles, one tile right = +0x01, one down = +0x10). Moving the head is one `ADD`
+on the Maps ALU, looking ahead is one `LDP` from the Sheet, drawing is one `STP`. Each body tile
+stores the heading the snake left it by, and the tail reads its own tile to follow, so the body
+needs no RAM. R0 is never written, so it stays 0x00 (the empty tile). Food comes from the Lichess
+disk (sector k = the k-th food after the first, `0x00` ends the list: you've won) and each food
+eaten sends the score to Strava. One step is 16 instructions, 3 of them on the Maps ALU.
+
+- **Input:** `IN` reads a heading byte: `0x01` right, `0xFF` left, `0x10` down, `0xF0` up. The
+  joystick service keeps it until the next press, starts at `0x01` and never serves `0x00`: a zero
+  heading doesn't crash the game, it corrupts it (the tail overtakes the head). `snake_seed.py`
+  sets the mock heading to `0x01` for you.
+- **Twitch fallback:** with the Twitch latch, every `!in 1` (or 255, 16, 240) is one move, so the
+  game is turn-based. Each move waits up to 90 s for chat (`--sync-timeout`); then the CU pauses.
+- **Rules:** eating grows the snake by one. Hitting a wall or the snake draws the head on it and
+  halts. Reversing into your neck is a crash.
+- **RAM:** `0x08` head, `0x09` tail, `0x0A` food sector, `0x0B` score.
+
+```powershell
+# GPU on 8007 (components/gpu_sheets/run.py), disk on 8004 and input on 8005 running, then:
+.venv/Scripts/python tools/snake_seed.py               # board on the GPU, food list to the disk
+.venv/Scripts/python tools/load_program.py snake
+# heading: the controller on 8005, or with --mock input: POST /mock/input {"data": "0x01"}
+# then Run (Wikipedia clock) or Step
+```
+
+Offline: `serve --mock memory,input,output --fake-calendar` with `gpu_sheets/run.py`,
+`chessdisk serve --fake` and `alu_maps serve --fake` plays the whole game with no accounts. `start_all.ps1 -GpuFpga COM5`
+starts everything with the Basys 3 as the GPU.
 
 ## Layout
 
@@ -136,6 +172,6 @@ The CU loads only the committed JSON.
 | `src/control_calendar/microcode.py` | the micro-op grammar, and the yaml build for setup |
 | `src/control_calendar/calendar_rom.py` | Google and fake calendar backends; ROM, IR, PC and trace operations |
 | `src/control_calendar/sequencer.py` | the cycle and one handler per micro-op |
-| `src/control_calendar/adapters/`, `mocks/` | ALU, memory, disk, input and output: live and mock share an interface |
+| `src/control_calendar/adapters/`, `mocks/` | ALU, memory, disk, input, output and VRAM: live and mock share an interface |
 | `src/control_calendar/server.py` | FastAPI: `/health /state /decoder /programs /control /tick /ws` |
 | `scripts/setup_calendar.py`, `scripts/build_pc_table.py` | Calendar setup; PC table generator |

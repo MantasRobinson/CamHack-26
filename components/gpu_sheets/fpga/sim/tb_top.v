@@ -1,7 +1,7 @@
 // Synthesisable testbench (simulated with Yosys CXXRTL): plays the PC's role over the real UART pins.
 // A ROM of command frames (tb_cmds.mem: first two bytes = frame count) is sent one frame at a
 // time through a uart_tx into the board's RsRx; after each frame it waits for the 3-byte ack
-// (except DUMP, which must be last). Every byte the board sends back is captured as
+// (TDUMP: its 128 tile bytes; DUMP has no reply to wait for, so it must be last). Every byte the board sends back is captured as
 // cap_valid / cap_data and exposed on ports for the C++ drivers (sim_main.cpp, vga_main.cpp).
 
 module tb_top #(parameter CLKS_PER_BIT = 8, parameter WITH_VIDEO = 0) (
@@ -69,7 +69,9 @@ module tb_top #(parameter CLKS_PER_BIT = 8, parameter WITH_VIDEO = 0) (
                     byte_in_frame <= 3'd0;
                     frame <= frame + 16'd1;
                     if (frame_op == 8'h0F) ds <= D_SEND;            // DUMP: no ack to wait for
-                    else begin acks_expected <= acks_expected + 16'd3; ds <= D_ACK; end
+                    else if (frame_op == 8'h0D) begin               // TDUMP: wait for its 128 bytes
+                        acks_expected <= acks_expected + 16'd128; ds <= D_ACK;
+                    end else begin acks_expected <= acks_expected + 16'd3; ds <= D_ACK; end
                 end else begin
                     byte_in_frame <= byte_in_frame + 3'd1;
                     ds <= D_SEND;

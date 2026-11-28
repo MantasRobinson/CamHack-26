@@ -53,6 +53,7 @@ It fits the theme on three levels:
 | 0x21 | output port | Strava (MMIO) | W |
 | 0x22 | disk sector | Lichess (MMIO) | R/W |
 | 0x23 | disk data | Lichess (MMIO) | R/W |
+| 0x80 – 0xFF | VRAM: the tile map, 16 × 8 tiles (row = high nibble − 8, column = low nibble) | GPU: Google Sheets + FPGA (MMIO) | R/W |
 
 ### Instruction Set
 
@@ -77,7 +78,7 @@ Why not 256 songs (1 track per byte)? A 16-track LUT is fast to curate, human-re
 
 ### Memory Layout (ROM + RAM)
 
-- **ROM playlist:** 4 tracks per 2-byte instruction, `[byte0 hi, byte0 lo, byte1 hi, byte1 lo]`; instruction k (the PC value) is at tracks 4k..4k+3.
+- **ROM playlist:** 4 tracks per 2-byte instruction, `[byte0 hi, byte0 lo, byte1 hi, byte1 lo]`; instruction k (the PC value) is at tracks 4k..4k+3. It holds up to 256 instructions (1024 tracks, `ROM_SIZE`), written in pages of 100 tracks (one `PUT`, then appends) and read in pages of 100.
 - **RAM playlist:** 32 bytes (0x00..0x1F) for registers, PC, FLAGS and data (§1 memory map).
 
 ### Memory Access Operations & Spotify API Safeguards

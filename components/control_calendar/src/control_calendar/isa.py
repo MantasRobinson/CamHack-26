@@ -49,8 +49,10 @@ FLAGS_ADDR = "0x06"
 ONE = "0x01"
 ZERO = "0x00"
 
-# RAM 0x00..0x1F; 0x20..0x23 are devices. Anything else is unmapped.
+# RAM 0x00..0x1F; 0x20..0x23 are devices; 0x80..0xFF is VRAM (the GPU's tile map, 16 x 8 tiles,
+# in Google Sheets). Anything else is unmapped.
 RAM_ADDRS: tuple[str, ...] = BYTES[:32]
+VRAM_ADDRS: tuple[str, ...] = BYTES[0x80:]
 MEMORY_MAP: dict[str, tuple[str, str]] = {a: ("ram", "rw") for a in RAM_ADDRS}
 MEMORY_MAP.update(
     {
@@ -60,6 +62,7 @@ MEMORY_MAP.update(
         "0x23": ("disk_data", "rw"),
     }
 )
+MEMORY_MAP.update({a: ("vram", "rw") for a in VRAM_ADDRS})
 
 # FLAGS byte (bit0 Z, bit1 N, bit2 C, bit3 IRQ) <-> flag tuple (Z, N, C, IRQ).
 FLAGS_DECODE: dict[str, tuple[bool, bool, bool, bool]] = {

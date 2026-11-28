@@ -133,6 +133,36 @@ class MockInput:
             return self._latch
 
 
+class MockVram:
+    """The GPU's 128-byte tile map (0x80..0xFF), all 0x00 (empty) at start."""
+
+    kind = "mock"
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._tiles = {a: isa.ZERO for a in isa.VRAM_ADDRS}
+
+    def health(self) -> str:
+        return "mock"
+
+    def read(self, addr: str, sync_mode: str = "SYNC", cycle_id: int = 0) -> str:
+        with self._lock:
+            if addr not in self._tiles:
+                raise CuError("BAD_ADDRESS", f"VRAM has no address {addr}")
+            return self._tiles[addr]
+
+    def write(self, addr: str, value: str, sync_mode: str = "SYNC", cycle_id: int = 0) -> str:
+        with self._lock:
+            if addr not in self._tiles or isa.canonical(value) is None:
+                raise CuError("BAD_ADDRESS", f"cannot write {value!r} to VRAM {addr}")
+            self._tiles[addr] = isa.canonical(value)
+        return f"mock tile {addr} {value}"
+
+    def tiles(self) -> dict[str, str]:
+        with self._lock:
+            return dict(self._tiles)
+
+
 class MockOutput:
     kind = "mock"
 

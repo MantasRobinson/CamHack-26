@@ -711,3 +711,81 @@ def test_live_quota_optimizations_for_rom_fetch_and_sync_ram():
 
 
 
+
+
+def _words(n: int) -> list[list[str]]:
+    """n distinct instruction words (opcode varies by index, operand = index)."""
+    return [[f"0x{0x10 + (i % 4):02X}", f"0x{i % 256:02X}"] for i in range(n)]
+
+
+def test_rom_holds_the_whole_pc_range_in_mock_split_layout():
+    with _make_client(memory_layout="split") as client:
+        assert client.get("/health").json()["rom_size"] == 512
+        words = _words(54)                                   # 108 bytes: more than a RAM bank
+        assert client.post("/rom/load", json={"words": words}).status_code == 200
+        assert client.get("/fetch/0x00").json()["word"] == words[0]
+        assert client.get("/fetch/0x35").json()["word"] == words[53]
+        assert client.get("/fetch/0x36").json()["word"] == ["0x00", "0x00"]   # past the program: NOP
+        assert client.get("/fetch/0xFF").json()["word"] == ["0x00", "0x00"]
+        dump = client.get("/mem/dump?bank=rom").json()
+        assert len(dump["bytes"]) == 108 and dump["hex"][106:] == words[53]
+
+        full = _words(256)
+        assert client.post("/rom/load", json={"words": full}).status_code == 200
+        assert client.get("/fetch/0xFF").json()["word"] == full[255]
+        too_big = client.post("/rom/load", json={"words": _words(257)})
+        assert too_big.status_code == 400
+        assert too_big.json()["detail"]["error"] == "PROGRAM_TOO_LARGE"
+
+        small = _words(3)                                    # reloading a short program clears the rest
+        assert client.post("/rom/load", json={"words": small}).status_code == 200
+        assert client.get("/fetch/0x02").json()["word"] == small[2]
+        assert client.get("/fetch/0x30").json()["word"] == ["0x00", "0x00"]
+
+
+def test_live_rom_load_writes_and_reads_in_pages_of_100_tracks():
+    zero_uri = SPOTIFY_LUT[0]
+    playlists: dict[str, list[str]] = {"mock_ram_id": [zero_uri] * 96, "mock_rom_id": [zero_uri] * 96}
+    snaps = {"mock_ram_id": 1, "mock_rom_id": 1}
+    calls: list[tuple[str, str, int]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "accounts.spotify.com":
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 3600})
+        parts = request.url.path.strip("/").split("/")
+        pid = parts[2]
+        if len(parts) == 4 and request.method in ("PUT", "POST"):
+            uris = json.loads(request.content.decode("utf-8"))["uris"]
+            assert len(uris) <= 100, "Spotify takes at most 100 tracks per request"
+            calls.append((request.method, pid, len(uris)))
+            playlists[pid] = list(uris) if request.method == "PUT" else playlists[pid] + list(uris)
+            snaps[pid] += 1
+            return httpx.Response(200, json={"snapshot_id": f"snap-{snaps[pid]}"})
+        if len(parts) == 4 and request.method == "GET":
+            offset = int(request.url.params.get("offset", "0"))
+            limit = int(request.url.params.get("limit", "100"))
+            assert limit <= 100
+            calls.append(("GET", pid, offset))
+            sliced = playlists[pid][offset : offset + limit]
+            return httpx.Response(200, json={"items": [{"item": {"uri": u}} for u in sliced],
+                                             "snapshot_id": f"snap-{snaps[pid]}"})
+        if len(parts) == 3 and request.method == "GET":
+            return httpx.Response(200, json={"snapshot_id": f"snap-{snaps[pid]}"})
+        return httpx.Response(404)
+
+    words = _words(200)                                      # 400 bytes = 800 tracks
+    client_a = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    with _make_client(memory_layout="split", mock_mode=False, http_client=client_a) as client:
+        assert client.post("/rom/load", json={"words": words}).status_code == 200
+    writes = [c for c in calls if c[0] in ("PUT", "POST") and c[1] == "mock_rom_id"]
+    assert writes == [("PUT", "mock_rom_id", 100)] + [("POST", "mock_rom_id", 100)] * 7
+    assert len(playlists["mock_rom_id"]) == 800
+
+    calls.clear()                                            # a fresh service: no ROM cache, read in pages
+    client_b = httpx.AsyncClient(transport=httpx.MockTransport(_handler))
+    with _make_client(memory_layout="split", mock_mode=False, http_client=client_b) as client:
+        assert client.get("/fetch/0xC7").json()["word"] == words[199]
+        assert client.get("/fetch/0x00").json()["word"] == words[0]
+        assert client.get("/fetch/0xC8").json()["word"] == ["0x00", "0x00"]
+    pages = [c[2] for c in calls if c[0] == "GET" and c[1] == "mock_rom_id"]
+    assert pages == [0, 100, 200, 300, 400, 500, 600, 700, 800]   # read once, then cached

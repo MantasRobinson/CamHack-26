@@ -30,7 +30,7 @@ def _apply(o: Options, args) -> Options:
 
 
 def _common(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--mock", help="comma list of subsystems to mock: memory,disk,input,output")
+    p.add_argument("--mock", help="comma list of subsystems to mock: memory,disk,input,output,vram")
     p.add_argument("--mock-latency", type=float, help="seconds per mock memory access")
     p.add_argument("--fake-calendar", action="store_true", help="in-memory calendar (no Google)")
     p.add_argument("--sync", choices=["SYNC", "ASYNC"])

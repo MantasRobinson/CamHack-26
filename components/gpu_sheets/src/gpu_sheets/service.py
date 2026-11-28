@@ -2,6 +2,9 @@
 
   POST /gpu        canonical bus frame: {"op": "PUTC", "data": "0x48", "args": [...], "sync_mode"}
                    -> appended to the Sheet's command buffer; SYNC waits until the GPU ran it.
+  POST /vram/read  {"addr": "0x95", "sync_mode"} -> {"data": tile byte}, read from the Sheet's
+                   "tiles" tab. SYNC first waits until every queued command is in the Sheet;
+                   ASYNC reads at once, so it can return a value from before a recent write.
   POST /mode       {"sync_mode": "SYNC" | "ASYNC"}  (ASYNC = single buffer, tearing visible)
   GET  /api/state  framebuffer, palette, recent commands, stats
   GET  /health     plain JSON
@@ -22,12 +25,20 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .gpu import HEIGHT, OPS, PALETTE, WIDTH, FpgaGpu, GpuEmulator, GpuError
-from .sheets import GoogleSheet, MemorySheet, SheetError
+from .gpu import HEIGHT, NTILES, OPS, PALETTE, TILE_OPS, WIDTH, FpgaGpu, GpuEmulator, GpuError
+from .sheets import HEX, TILE_A1, TILE_INDEX, GoogleSheet, MemorySheet, SheetError
 
 STATIC = Path(__file__).with_name("static")
 HEX_TO_BYTE = {f"0x{b:02X}": b for b in range(256)}
 HEX_TO_BYTE.update({k.lower(): v for k, v in list(HEX_TO_BYTE.items())})
+
+
+class BadAddress(ValueError):
+    """A tile address outside 0x80..0xFF."""
+
+
+class BadTile(ValueError):
+    """The Sheet's tile cell doesn't hold a byte (e.g. someone typed text into it)."""
 
 
 def now_ms() -> int:
@@ -40,6 +51,18 @@ def to_byte(v) -> int:
     if isinstance(v, str) and v in HEX_TO_BYTE:
         return HEX_TO_BYTE[v]
     raise ValueError(f"not a byte: {v!r}")
+
+
+def _seq(text: str) -> int:
+    """A command row's seq; 0 for a row typed by hand without one."""
+    text = str(text).strip()
+    return int(text) if text.isdigit() else 0
+
+
+def _arg(text: str) -> int:
+    """A command row argument: decimal as the service writes it, or hex typed by hand."""
+    text = text.strip()
+    return to_byte(int(text)) if text.isdigit() else to_byte(text)
 
 
 class GpuService:
@@ -55,6 +78,7 @@ class GpuService:
         self.seq = 0
         self.recent: deque[dict] = deque(maxlen=60)
         self.mirror = [[0] * WIDTH for _ in range(HEIGHT)]
+        self.tiles_mirror = [0] * NTILES
         self.tears = 0
         self.errors = 0
         self._done: dict[int, threading.Event] = {}
@@ -67,6 +91,8 @@ class GpuService:
                timeout_s: float = 120.0) -> dict:
         if op not in OPS:
             raise ValueError(f"unknown op {op!r}; known: {', '.join(OPS)}")
+        if op in TILE_OPS and (not args or args[0] not in TILE_INDEX):
+            raise BadAddress(f"{op} needs a tile address in 0x80..0xFF, got {args[:1]}")
         with self._lock:
             self.seq += 1
             seq = self.seq
@@ -81,8 +107,34 @@ class GpuService:
             return {**entry, "status": "timeout"}
         return {**entry, "status": self._status.get(seq, "queued")}
 
+    def read_tile(self, addr: int, *, sync_mode: str, timeout_s: float = 120.0) -> int:
+        """A tile byte from the Sheet. SYNC is a read-after-write barrier: wait until every
+        queued command has run and been written back to the Sheet, then read."""
+        if addr not in TILE_INDEX:
+            raise BadAddress(f"tile address {addr:#04x} is not in 0x80..0xFF")
+        if sync_mode == "SYNC":
+            deadline = time.monotonic() + timeout_s
+            while True:
+                with self._lock:
+                    pending = bool(self._done)
+                if not pending:
+                    break
+                if time.monotonic() > deadline:
+                    raise TimeoutError("queued GPU commands did not reach the Sheet in time")
+                self._wake.set()
+                time.sleep(0.02)
+        text = self.sheet.read_tile(addr)
+        try:
+            return to_byte(text)
+        except ValueError:
+            raise BadTile(f"tiles!{TILE_A1[addr]} holds {text!r}, not a byte") from None
+
     # ---- GPU side ---------------------------------------------------------------------
     def start(self) -> None:
+        # publish the GPU's tile memory once, so a fresh Sheet's "tiles" tab is valid (and a
+        # board that kept its memory shows what it really holds) before any tile command
+        self.tiles_mirror = self.gpu.tile_map()
+        self.sheet.commit([], None, self.tiles_mirror)
         threading.Thread(target=self._worker, daemon=True, name="gpu-worker").start()
 
     def _worker(self) -> None:
@@ -101,15 +153,17 @@ class GpuService:
             self._wake.clear()
 
     def poll_once(self) -> int:
-        queued = sorted(self.sheet.queued_commands(), key=lambda rw: int(rw[1][0] or 0))
+        queued = sorted(self.sheet.queued_commands(), key=lambda rw: _seq(rw[1][0]))
         if not queued:
             return 0
-        done, changed = [], False
+        done, changed, tiles_changed = [], False, False
         for row_no, row in queued:
-            seq, op = int(row[0]), row[1]
-            args = [int(a) for a in row[2].split(",") if a.strip()] if row[2] else []
+            # rows typed into the Sheet by hand may have no seq, lower case, or hex args
+            seq, op = _seq(row[0]), row[1].strip().upper()
             try:
+                args = [_arg(a) for a in row[2].split(",") if a.strip()] if row[2] else []
                 changed |= self.gpu.execute(op, args)
+                tiles_changed |= op in TILE_OPS
                 status = "done"
             except (GpuError, ValueError) as e:
                 status = f"error: {e}"
@@ -119,16 +173,19 @@ class GpuService:
             if not self.gpu.double_buffer:
                 self.tears += 1   # single-buffered: each command is visible as soon as it lands
         fb = self.gpu.framebuffer() if changed else None
-        self.sheet.commit(done, fb)
+        tiles = self.gpu.tile_map() if tiles_changed else None
+        self.sheet.commit(done, fb, tiles)
         if fb is not None:
             self.mirror = fb
+        if tiles is not None:
+            self.tiles_mirror = tiles
         for row_no, status, done_ms in done:
             for e in self.recent:
                 if e["row"] == row_no:
                     e["status"], e["done_ms"] = status, done_ms
         with self._lock:
             for row_no, row in queued:
-                ev = self._done.pop(int(row[0]), None)
+                ev = self._done.pop(_seq(row[0]), None)
                 if ev:
                     ev.set()
         return len(done)
@@ -139,6 +196,7 @@ class GpuService:
 
     def state(self) -> dict:
         return {"width": WIDTH, "height": HEIGHT, "palette": PALETTE, "framebuffer": self.mirror,
+                "tiles": self.tiles_mirror,
                 "recent": list(self.recent)[:30], "sync_mode": self.sync_mode,
                 "gpu": self.gpu.label, "sheet": self.sheet.label, "sheet_url": self.sheet.url,
                 "stats": {"frames": self.gpu.frames, "executed": self.gpu.executed,
@@ -185,6 +243,8 @@ def make_handler(svc: GpuService):
                     return self._send(400, {"error": {"code": "INVALID_SYNC_MODE", "message": mode}})
                 svc.set_mode(mode)
                 return self._send(200, {"sync_mode": mode})
+            if path == "/vram/read":
+                return self._vram_read(body)
             if path != "/gpu":
                 return self._send(404, {"error": {"code": "NOT_FOUND", "message": path}})
             t0 = now_ms()
@@ -196,6 +256,9 @@ def make_handler(svc: GpuService):
                     raw = [] if body.get("data") is None else [body["data"]]
                 args = [to_byte(a) for a in raw]
                 res = svc.submit(op, args, sync_mode=sync, note=str(body.get("note", ""))[:60])
+            except BadAddress as e:
+                return self._send(400, {**body, "src": "GPU_SHEETS", "data": None,
+                                        "error": {"code": "BAD_ADDRESS", "message": str(e)}})
             except ValueError as e:
                 return self._send(400, {**body, "src": "GPU_SHEETS", "data": None,
                                         "error": {"code": "INVALID_COMMAND", "message": str(e)}})
@@ -212,6 +275,29 @@ def make_handler(svc: GpuService):
                 "timestamps_ms": {"dispatched": t0, "completed": now_ms(), "skew_ms": 0},
                 "gpu": {"seq": res["seq"], "row": res["row"], "status": status,
                         "frames": svc.gpu.frames, "sheet_url": svc.sheet.url}})
+
+        def _vram_read(self, body: dict):
+            t0 = now_ms()
+            sync = str(body.get("sync_mode") or svc.sync_mode).upper()
+
+            def reply(code: int, data, err) -> None:
+                self._send(code, {
+                    "cycle_id": body.get("cycle_id", 0), "bus_type": "DATA", "src": "GPU_SHEETS",
+                    "dst": body.get("src", "GCAL_CU"), "op": "READ", "addr": body.get("addr"),
+                    "data": data, "flags": body.get("flags") or {}, "sync_mode": sync, "error": err,
+                    "replay": svc.sheet.url is None,
+                    "timestamps_ms": {"dispatched": t0, "completed": now_ms(), "skew_ms": 0}})
+            try:
+                value = svc.read_tile(to_byte(body.get("addr")), sync_mode=sync)
+            except BadTile as e:
+                return reply(502, None, {"code": "BAD_TILE", "message": str(e)})
+            except ValueError as e:   # BadAddress, or an addr that isn't a byte
+                return reply(400, None, {"code": "BAD_ADDRESS", "message": str(e)})
+            except SheetError as e:
+                return reply(502, None, {"code": "SHEETS_ERROR", "message": str(e)})
+            except TimeoutError as e:
+                return reply(502, None, {"code": "GPU_ERROR", "message": str(e)})
+            reply(200, HEX[value], None)
     return H
 
 

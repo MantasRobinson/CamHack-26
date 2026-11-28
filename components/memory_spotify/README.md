@@ -3,7 +3,10 @@
 - **Role:** Pure Byte-Addressable RAM (`SPOTIFY_RAM`)
 - **App:** Spotify (`/v1/playlists/{id}/items`)
 - **Port:** `5001` (configurable via `SPOTIFY_MEM_PORT`)
-- **Status:** Implemented & verified (`13` pytest tests passing)
+- **Status:** Implemented & verified (`17` pytest tests passing)
+- **ROM size:** up to 256 instructions (`ROM_SIZE`, default 512 bytes = 1024 tracks). A load is one
+  `PUT` of the first 100 tracks then `POST` appends of 100; the first fetch reads the ROM in pages of
+  100 and caches it. Past the end of the program the ROM reads as `NOP`.
 
 ## Quick Start
 
