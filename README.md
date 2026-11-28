@@ -68,6 +68,70 @@ Our code only moves data between apps and never computes: the real work happens 
 
 See [CONVENTIONS.md](CONVENTIONS.md) before contributing, and [docs/architecture.md](docs/architecture.md).
 
+## Full live run of Snake (Basys 3, every app real)
+
+**1. Check the board.** The 7-segment display should show `0000`. If the board has been unplugged or switched off, program it again (if `build\oos8_gpu.bit` is missing, first run `vivado -mode batch -source build.tcl` in the same folder):
+```powershell
+cd C:\git\CamHack-26\components\gpu_sheets\fpga
+vivado -mode batch -source program.tcl
+cd C:\git\CamHack-26
+```
+A VGA monitor, if connected, shows a black area filling almost the whole screen, with grey lines at the top and bottom.
+
+**2. Open the apps**, logged in and side by side:
+- **Instagram:** in Chrome or Edge, open https://www.instagram.com/reels/, then press **Win + →** to snap it to the right half of the screen.
+- **Discord:** the app, open on the bot's channel.
+- **Google Sheet:** https://docs.google.com/spreadsheets/d/1-GIfADLpE0IFZDLtk9ukUhjpkn-btAwWtA21AYgRZDM, on the **`vram`** tab.
+- **Spotify:** your teammate's ROM and RAM playlists. Make sure no one else is running the memory service.
+- **Lichess:** https://lichess.org/study/ynT8hXdv
+- **Strava:** your activities page.
+
+**3. Start the computer.** In terminal 1:
+```powershell
+cd C:\git\CamHack-26
+git branch --show-current          # should say main
+.\start_all.ps1 -GpuFpga COM3
+```
+- Two Maps windows open. Accept Google's consent in each if asked.
+- The Wikipedia clock page opens.
+- The bot posts **◀ LEFT / RIGHT ▶** buttons in Discord.
+- The Sheet's `vram` tab resizes to 64 × 52 and `tiles` to 16 × 13 on its own.
+
+**4. Check it's all live.** In terminal 2:
+```powershell
+cd C:\git\CamHack-26
+foreach ($p in 8000,8002,8003,8004,8005,8006,8007) { try { Invoke-RestMethod "http://127.0.0.1:$p/health" -TimeoutSec 5 | Out-Null; "$p ok" } catch { "$p DOWN" } }
+```
+All seven should say `ok`. Then open http://127.0.0.1:8005/preview and check:
+- **Discord:** shows `ready`.
+- **The picture:** shows your Reels window. If the Maps windows cover it, stop with Ctrl+C in terminal 1 and restart with `.\start_all.ps1 -GpuFpga COM3 -ReelsBox 960,540,960,540` (the bottom-right quarter of the screen). Then move Reels there.
+
+**5. Set up the board and load Snake.** In terminal 2:
+```powershell
+.\.venv\Scripts\python components\control_calendar\tools\snake_seed.py
+Invoke-RestMethod -Method Post http://127.0.0.1:8000/control -ContentType application/json -Body '{"action":"load","program":"snake"}'
+```
+- The seed must end with `in   joystick reset: heading 0x01 (right), no queued turns`.
+- The Sheet, the monitor and http://127.0.0.1:8007/ show the board: a wall around a 14 × 11 playfield, a 3-tile snake in the middle row, and a red food tile.
+- The Spotify ROM playlist fills with the program.
+
+**6. Play.**
+- Open http://127.0.0.1:8000/ and press **Run**.
+- **Up/down:** scroll over Reels. Wheel down (next reel) is up; wheel up is down.
+- **Left/right:** click the Discord buttons.
+- Expect about 15–30 s per move. Eating uploads the score to Strava, and the next food comes from Lichess.
+
+**7. Play again:** in terminal 2, run the two commands from step 5 again, then press **Run**.
+
+**8. Stop:** press Ctrl+C in terminal 1.
+
+**If something goes wrong:**
+- **Port 8003 DOWN, or the Spotify player shows errors:** restart with `.\start_all.ps1 -GpuFpga COM3 -SpotifyBackup`.
+- **"Access denied" on COM3:** close anything else using the port, such as the Vivado hardware manager, then restart.
+- **A TDUMP or "older bitstream" error from the GPU:** the board lost the new bitstream. Run `program.tcl` from step 1 again.
+- **Discord not `ready`:** the joystick page says why.
+- **Snake halts at once:** run step 5 again; seed before every load.
+
 # chatinput: YouTube live chat as the input device
 
 Viewers type `1+1` or `what's 7 + 2 - 4?`, and the chat layer **compiles** that into
