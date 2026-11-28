@@ -129,13 +129,18 @@ class Drive:
         self.seq[i] = max(self.seq.get(i, 0), s.seq)
         return s
 
-    def write(self, i: int, payload: bytes, next: int = END) -> Sector:
+    def write(self, i: int, payload: bytes, next: int = END, wait: bool = True) -> Sector:
+        """Write sector i. wait=False skips the read-back; call await_consistent later."""
         if i not in self.seq:
-            self.read(i)
+            try:
+                self.read(i)
+            except CorruptSector:  # garbage in the sector: overwrite it anyway
+                self.seq[i] = 0
         sector = Sector(seq=(self.seq[i] + 1) & 0xFFFF, payload=payload, next=next)
         self.store.write_sector(i, sector)
         self.seq[i] = sector.seq
-        self.await_consistent(i, sector.seq)
+        if wait:
+            self.await_consistent(i, sector.seq)
         return sector
 
     def await_consistent(self, i: int, seq: int) -> None:

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import ssl
 import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime
 
 import requests
+from requests.adapters import HTTPAdapter
 
 STREAM_URL = "https://stream.wikimedia.org/v2/stream/recentchange"
 DEFAULT_USER_AGENT = (
@@ -189,6 +191,31 @@ def iter_sse_events(lines: Iterable[str]) -> Iterator[tuple[str, str, str | None
             event_id = value
 
 
+class _SystemSSLAdapter(HTTPAdapter):
+    """HTTPS adapter combining OS root CAs with certifi's bundle."""
+
+    def _build_ssl_context(self) -> ssl.SSLContext:
+        ctx = ssl.create_default_context()
+        cafile = requests.certs.where()
+        if cafile:
+            ctx.load_verify_locations(cafile=cafile)
+        return ctx
+
+    def init_poolmanager(self, *args, **kwargs):
+        kwargs["ssl_context"] = self._build_ssl_context()
+        return super().init_poolmanager(*args, **kwargs)
+
+    def proxy_manager_for(self, *args, **kwargs):
+        kwargs["ssl_context"] = self._build_ssl_context()
+        return super().proxy_manager_for(*args, **kwargs)
+
+    def cert_verify(self, conn, url, verify, cert):
+        super().cert_verify(conn, url, verify, cert)
+        if verify is True:
+            conn.ca_certs = None
+            conn.ca_cert_dir = None
+
+
 def iter_recent_changes(
     *,
     url: str = STREAM_URL,
@@ -202,7 +229,11 @@ def iter_recent_changes(
 ) -> Iterator[dict]:
     """Stream JSON payloads from Wikimedia EventStreams with reconnect backoff."""
     own_session = session is None
-    sess = requests.Session() if own_session else session
+    if own_session:
+        sess = requests.Session()
+        sess.mount("https://", _SystemSSLAdapter())
+    else:
+        sess = session
     backoff = 1.0
     last_event_id: str | None = None
 

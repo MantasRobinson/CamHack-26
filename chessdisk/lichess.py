@@ -23,6 +23,12 @@ from dataclasses import dataclass, field
 import chess.pgn
 import requests
 
+try:  # trust the OS certificate store (fixes CERTIFICATE_VERIFY_FAILED on some networks)
+    import truststore
+    truststore.inject_into_ssl()
+except ImportError:
+    pass
+
 BASE = "https://lichess.org"
 USER_AGENT = "chessdisk/0.1 (CamHack 2026 project)"
 _CHAPTER_URL = re.compile(r"/study/(\w{8})/(\w{8})")

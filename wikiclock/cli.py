@@ -23,7 +23,7 @@ def demo_events(base_ts: float = 1764330000.0) -> Iterator[tuple[dict, float]]:
         (0.0, {"type": "edit", "wiki": "enwiki", "namespace": 0, "bot": False, "title": "Cambridge", "user": "AdaL", "length": {"old": 4200, "new": 4384}, "meta": {"uri": "https://en.wikipedia.org/wiki/Cambridge"}}),
         (0.4, {"type": "edit", "wiki": "enwiki", "namespace": 0, "bot": False, "title": "Alan Turing", "user": "EditorB", "length": {"old": 9000, "new": 9050}}),
         (1.1, {"type": "edit", "wiki": "enwiki", "namespace": 0, "bot": False, "title": "Clock signal", "user": "GraceH", "length": {"old": 3100, "new": 3042}, "meta": {"uri": "https://en.wikipedia.org/wiki/Clock_signal"}}),
-        (1.5, {"type": "edit", "wiki": "enwiki", "namespace": 0, "bot": False, "title": "Quartz", "user": "BotIgnored", "length": {"old": 1000, "new": 1250}, "bot": True}),
+        (1.5, {"type": "edit", "wiki": "enwiki", "namespace": 0, "bot": True, "title": "Quartz", "user": "BotIgnored", "length": {"old": 1000, "new": 1250}}),
         (2.3, {"type": "edit", "wiki": "enwiki", "namespace": 0, "bot": False, "title": "Synchronization", "user": "EdsgerD", "length": {"old": 5500, "new": 5920}, "meta": {"uri": "https://en.wikipedia.org/wiki/Synchronization"}}),
         (3.6, {"type": "edit", "wiki": "enwiki", "namespace": 0, "bot": False, "title": "Oscillator", "user": "ClaudeS", "length": {"old": 6200, "new": 6085}, "meta": {"uri": "https://en.wikipedia.org/wiki/Oscillator"}}),
         (4.8, {"type": "edit", "wiki": "enwiki", "namespace": 0, "bot": False, "title": "Lichess", "user": "ChessFan", "length": {"old": 8400, "new": 8528}, "meta": {"uri": "https://en.wikipedia.org/wiki/Lichess"}}),
