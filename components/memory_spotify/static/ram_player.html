@@ -1,0 +1,1051 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OOS-8 Spotify RAM Visualizer &amp; Audio Player</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: #121722;
+      --panel-2: #181f2e;
+      --border: #273147;
+      --text: #e6edf7;
+      --muted: #8b9bb4;
+      --accent: #1db954;
+      --accent-soft: rgba(29, 185, 84, 0.16);
+      --cyan: #38bdf8;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --flash: #22c55e;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      background: radial-gradient(circle at top right, #13221a 0%, var(--bg) 42%);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.4;
+    }
+
+    .container {
+      max-width: 1400px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 16px 20px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+    }
+
+    .title-group h1 {
+      margin: 0;
+      font-size: 1.25rem;
+      letter-spacing: 0.02em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .subtitle {
+      margin: 4px 0 0;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      font-family: var(--mono);
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+
+    .badge.live { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+    .badge.mock { border-color: var(--cyan); color: var(--cyan); background: rgba(56, 189, 248, 0.14); }
+    .badge.warn { border-color: var(--amber); color: var(--amber); background: rgba(245, 158, 11, 0.14); }
+    .badge.err { border-color: var(--red); color: var(--red); background: rgba(239, 68, 68, 0.14); }
+
+    .controls-bar {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+
+    .card-title {
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+      margin: 0 0 10px;
+      font-weight: 700;
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .stat {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+
+    .stat-label {
+      font-size: 0.7rem;
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+
+    .stat-value {
+      font-family: var(--mono);
+      font-size: 1rem;
+      font-weight: 700;
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .stat.stale-alert {
+      border-color: var(--amber);
+      box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.35);
+    }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    button {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      transition: background 0.15s, border-color 0.15s, transform 0.08s;
+    }
+
+    button:hover { border-color: #455678; background: #20293c; }
+    button:active { transform: translateY(1px); }
+    button.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    button.warn-active {
+      background: rgba(245, 158, 11, 0.16);
+      border-color: var(--amber);
+      color: var(--amber);
+    }
+    button.danger {
+      border-color: rgba(239, 68, 68, 0.5);
+      color: #fca5a5;
+    }
+    button.danger:hover {
+      background: rgba(239, 68, 68, 0.16);
+      border-color: var(--red);
+    }
+
+    .toggle-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 8px;
+      font-size: 0.84rem;
+    }
+
+    .toggle-line:last-child { margin-bottom: 0; }
+
+    input[type="range"] {
+      accent-color: var(--accent);
+      width: 110px;
+    }
+
+    .mem-section-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .mem-grid {
+      display: grid;
+      grid-template-columns: repeat(8, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    @media (max-width: 1150px) {
+      .mem-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    @media (max-width: 640px) {
+      .mem-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    .cell {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 0.15s, transform 0.1s, background 0.15s;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .cell:hover {
+      border-color: var(--accent);
+      transform: translateY(-1px);
+    }
+
+    .cell.selected {
+      border-color: var(--cyan);
+      box-shadow: 0 0 0 1px var(--cyan);
+    }
+
+    .cell.nonzero {
+      background: #1a2335;
+      border-color: #334361;
+    }
+
+    .cell.flash {
+      animation: cellFlash 0.9s ease-out;
+    }
+
+    @keyframes cellFlash {
+      0% {
+        background: rgba(34, 197, 94, 0.42);
+        border-color: var(--flash);
+        box-shadow: 0 0 16px rgba(34, 197, 94, 0.5);
+      }
+      100% {
+        background: #1a2335;
+        border-color: #334361;
+        box-shadow: none;
+      }
+    }
+
+    .cell-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      font-family: var(--mono);
+    }
+
+    .cell-addr {
+      font-size: 0.72rem;
+      color: var(--muted);
+    }
+
+    .cell-hex {
+      font-size: 1rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .cell-dec {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--cyan);
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .nibble-pair {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .nibble-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .cover {
+      width: 18px;
+      height: 18px;
+      border-radius: 4px;
+      object-fit: cover;
+      flex-shrink: 0;
+      border: 1px solid var(--border);
+    }
+
+    .cover-chip {
+      width: 18px;
+      height: 18px;
+      border-radius: 4px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--mono);
+      font-size: 0.65rem;
+      font-weight: 700;
+      color: #0b0e14;
+    }
+
+    .nibble-name {
+      font-size: 0.69rem;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: 1.4fr 1fr;
+      gap: 12px;
+    }
+
+    @media (max-width: 960px) {
+      .bottom-grid { grid-template-columns: 1fr; }
+    }
+
+    .lut-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 6px;
+    }
+
+    .lut-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      min-width: 0;
+    }
+
+    .lut-hex {
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      font-weight: 700;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .lut-meta {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .lut-title {
+      font-size: 0.73rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .lut-artist {
+      font-size: 0.66rem;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .log-box {
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      background: #080b10;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      height: 190px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .log-line { color: var(--muted); }
+    .log-line.ok { color: #86efac; }
+    .log-line.warn { color: #fcd34d; }
+    .log-line.err { color: #fca5a5; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title-group">
+        <h1>
+          OOS-8 Spotify RAM Visualizer
+          <span id="modeBadge" class="badge">CONNECTING...</span>
+          <span id="layoutBadge" class="badge">layout: --</span>
+        </h1>
+        <p class="subtitle">
+          48-byte Spotify playlist-backed memory (2 nibble tracks/byte). Click any slot to play via Web Playback SDK or enable Chiptune Chime.
+        </p>
+      </div>
+      <div class="btn-row">
+        <button id="pollBtn" class="active">Polling: ON (1.5s)</button>
+        <button id="refreshNowBtn">Refresh Now</button>
+      </div>
+    </header>
+
+    <div class="controls-bar">
+      <section class="card">
+        <h2 class="card-title">Memory Bus &amp; Coherence</h2>
+        <div class="stats-grid">
+          <div class="stat">
+            <div class="stat-label">Sequence (seq)</div>
+            <div id="seqVal" class="stat-value">0</div>
+          </div>
+          <div class="stat" id="staleStat">
+            <div class="stat-label">Stale Reads</div>
+            <div id="staleVal" class="stat-value">0</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">Snapshot ID</div>
+            <div id="snapVal" class="stat-value" title="">--</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">Bank Size</div>
+            <div id="bankVal" class="stat-value">48 B</div>
+          </div>
+        </div>
+        <div class="btn-row" style="margin-top: 12px;">
+          <button id="syncBtn">SYNC Mode</button>
+          <button id="asyncBtn">ASYNC Mode</button>
+          <button id="initBtn" class="danger">Init / Zero RAM</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2 class="card-title">Spotify Web Playback SDK</h2>
+        <div class="toggle-line">
+          <span>SDK Device:</span>
+          <span id="sdkBadge" class="badge">Initializing...</span>
+        </div>
+        <div class="toggle-line">
+          <span>Follow Writes (Spotify):</span>
+          <button id="followSpotifyBtn">OFF</button>
+        </div>
+        <div class="toggle-line">
+          <span>Now Playing:</span>
+          <span id="nowPlaying" class="nibble-name" style="max-width: 210px; text-align: right;">Idle</span>
+        </div>
+        <div class="btn-row" style="margin-top: 8px;">
+          <button id="activateSdkBtn">Reconnect SDK</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2 class="card-title">Web Audio Chiptune Chime (Offline)</h2>
+        <div class="toggle-line">
+          <span>Write Chime (0x0–0xF tones):</span>
+          <button id="chimeBtn">OFF</button>
+        </div>
+        <div class="toggle-line">
+          <span>Volume:</span>
+          <input id="chimeVol" type="range" min="0.02" max="0.4" step="0.02" value="0.14" />
+        </div>
+        <div class="btn-row" style="margin-top: 10px;">
+          <button id="testChimeBtn">Play 0x0–0xF Scale</button>
+          <span id="lastAction" style="font-size: 0.76rem; color: var(--muted);">Click a byte slot to inspect/listen</span>
+        </div>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="mem-section-header">
+        <h2 class="card-title" style="margin: 0;">Live Hex Memory Grid (<span id="gridRange">0x00–0x2F</span>)</h2>
+        <span id="pollStatus" style="font-size: 0.76rem; color: var(--muted); font-family: var(--mono);">Waiting for first poll...</span>
+      </div>
+      <div id="memGrid" class="mem-grid"></div>
+    </section>
+
+    <div class="bottom-grid">
+      <section class="card">
+        <h2 class="card-title">16-Nibble Track Lookup Table (lut.json)</h2>
+        <div id="lutStrip" class="lut-strip"></div>
+      </section>
+      <section class="card">
+        <h2 class="card-title">Bus &amp; Audio Activity Log</h2>
+        <div id="logBox" class="log-box"></div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    const NIBBLE_COLORS = [
+      "#64748b", "#38bdf8", "#22c55e", "#eab308",
+      "#f97316", "#ef4444", "#ec4899", "#a855f7",
+      "#6366f1", "#14b8a6", "#84cc16", "#f59e0b",
+      "#06b6d4", "#d946ef", "#fb7185", "#1db954"
+    ];
+
+    // 16 distinct musical note frequencies (C4..D6) for nibbles 0x0..0xF
+    const NIBBLE_FREQS = [
+      261.63, 293.66, 329.63, 349.23,
+      392.00, 440.00, 493.88, 523.25,
+      587.33, 659.25, 698.46, 783.99,
+      880.00, 987.77, 1046.50, 1174.66
+    ];
+
+    const state = {
+      lut: [],
+      prevBytes: null,
+      polling: true,
+      pollTimer: null,
+      selectedAddr: null,
+      chimeEnabled: false,
+      followSpotify: false,
+      audioCtx: null,
+      sdkDeviceId: null,
+      sdkPlayer: null,
+      lastListenAt: 0,
+      lastSeq: null,
+    };
+
+    const el = {
+      modeBadge: document.getElementById("modeBadge"),
+      layoutBadge: document.getElementById("layoutBadge"),
+      seqVal: document.getElementById("seqVal"),
+      staleVal: document.getElementById("staleVal"),
+      staleStat: document.getElementById("staleStat"),
+      snapVal: document.getElementById("snapVal"),
+      bankVal: document.getElementById("bankVal"),
+      gridRange: document.getElementById("gridRange"),
+      memGrid: document.getElementById("memGrid"),
+      lutStrip: document.getElementById("lutStrip"),
+      logBox: document.getElementById("logBox"),
+      pollStatus: document.getElementById("pollStatus"),
+      pollBtn: document.getElementById("pollBtn"),
+      refreshNowBtn: document.getElementById("refreshNowBtn"),
+      syncBtn: document.getElementById("syncBtn"),
+      asyncBtn: document.getElementById("asyncBtn"),
+      initBtn: document.getElementById("initBtn"),
+      chimeBtn: document.getElementById("chimeBtn"),
+      chimeVol: document.getElementById("chimeVol"),
+      testChimeBtn: document.getElementById("testChimeBtn"),
+      followSpotifyBtn: document.getElementById("followSpotifyBtn"),
+      sdkBadge: document.getElementById("sdkBadge"),
+      nowPlaying: document.getElementById("nowPlaying"),
+      activateSdkBtn: document.getElementById("activateSdkBtn"),
+      lastAction: document.getElementById("lastAction"),
+    };
+
+    function addLog(msg, level = "") {
+      const row = document.createElement("div");
+      row.className = `log-line ${level}`.trim();
+      const ts = new Date().toLocaleTimeString();
+      row.textContent = `[${ts}] ${msg}`;
+      el.logBox.prepend(row);
+      while (el.logBox.children.length > 80) {
+        el.logBox.removeChild(el.logBox.lastChild);
+      }
+    }
+
+    function ensureAudioCtx() {
+      if (!state.audioCtx) {
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (Ctx) state.audioCtx = new Ctx();
+      }
+      if (state.audioCtx && state.audioCtx.state === "suspended") {
+        state.audioCtx.resume().catch(() => {});
+      }
+      return state.audioCtx;
+    }
+
+    function playTone(freq, delayS = 0, durationS = 0.11) {
+      const ctx = ensureAudioCtx();
+      if (!ctx) return;
+      const now = ctx.currentTime + delayS;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const vol = parseFloat(el.chimeVol.value || "0.14");
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(freq, now);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(vol, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + durationS);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + durationS + 0.02);
+    }
+
+    function playByteChime(byteVal, baseDelayS = 0) {
+      const hi = (byteVal >> 4) & 0x0F;
+      const lo = byteVal & 0x0F;
+      playTone(NIBBLE_FREQS[hi], baseDelayS, 0.11);
+      playTone(NIBBLE_FREQS[lo], baseDelayS + 0.08, 0.13);
+    }
+
+    function getNibbleMeta(nibbleIdx) {
+      return state.lut[nibbleIdx] || {
+        nibble: nibbleIdx,
+        hex: `0x${nibbleIdx.toString(16).toUpperCase()}`,
+        name: `Nibble 0x${nibbleIdx.toString(16).toUpperCase()}`,
+        artist: "",
+        album_art: "",
+      };
+    }
+
+    function renderNibbleRow(nibbleIdx, roleLabel) {
+      const meta = getNibbleMeta(nibbleIdx);
+      const row = document.createElement("div");
+      row.className = "nibble-row";
+
+      if (meta.album_art) {
+        const img = document.createElement("img");
+        img.className = "cover";
+        img.src = meta.album_art;
+        img.alt = meta.hex;
+        row.appendChild(img);
+      } else {
+        const chip = document.createElement("span");
+        chip.className = "cover-chip";
+        chip.style.background = NIBBLE_COLORS[nibbleIdx];
+        chip.textContent = nibbleIdx.toString(16).toUpperCase();
+        row.appendChild(chip);
+      }
+
+      const name = document.createElement("span");
+      name.className = "nibble-name";
+      name.textContent = `${roleLabel}: ${meta.name}`;
+      name.title = `${meta.hex} — ${meta.name}${meta.artist ? " (" + meta.artist + ")" : ""}`;
+      row.appendChild(name);
+      return row;
+    }
+
+    function renderLutStrip() {
+      el.lutStrip.innerHTML = "";
+      for (let i = 0; i < 16; i++) {
+        const meta = getNibbleMeta(i);
+        const item = document.createElement("div");
+        item.className = "lut-item";
+        if (meta.album_art) {
+          const img = document.createElement("img");
+          img.className = "cover";
+          img.src = meta.album_art;
+          img.alt = meta.hex;
+          item.appendChild(img);
+        } else {
+          const chip = document.createElement("span");
+          chip.className = "cover-chip";
+          chip.style.background = NIBBLE_COLORS[i];
+          chip.textContent = i.toString(16).toUpperCase();
+          item.appendChild(chip);
+        }
+        const info = document.createElement("div");
+        info.className = "lut-meta";
+        const t = document.createElement("div");
+        t.className = "lut-title";
+        t.textContent = `${meta.hex} ${meta.name}`;
+        const a = document.createElement("div");
+        a.className = "lut-artist";
+        a.textContent = meta.artist || meta.uri || "";
+        info.appendChild(t);
+        info.appendChild(a);
+        item.appendChild(info);
+        el.lutStrip.appendChild(item);
+      }
+    }
+
+    async function triggerListen(addr, { silentCooldown = false } = {}) {
+      const now = Date.now();
+      if (silentCooldown && now - state.lastListenAt < 3200) {
+        return;
+      }
+      state.lastListenAt = now;
+      const qs = state.sdkDeviceId ? `?device_id=${encodeURIComponent(state.sdkDeviceId)}` : "";
+      try {
+        const res = await fetch(`/listen/${addr}${qs}`, { method: "POST" });
+        const body = await res.json();
+        if (res.status === 429) {
+          if (!silentCooldown) {
+            el.lastAction.textContent = body.detail || "Cooldown active";
+            addLog(`Listen 0x${addr.toString(16).toUpperCase().padStart(2, "0")}: ${body.detail}`, "warn");
+          }
+          return;
+        }
+        if (!res.ok) {
+          addLog(`Listen failed (${res.status}): ${JSON.stringify(body.detail || body)}`, "err");
+          return;
+        }
+        const addrHex = `0x${addr.toString(16).toUpperCase().padStart(2, "0")}`;
+        el.lastAction.textContent = `Triggered ${body.status} at ${addrHex} (slot ${body.offset_position})`;
+        addLog(`Playback ${body.status} @ ${addrHex} (slot ${body.offset_position})`, "ok");
+      } catch (err) {
+        addLog(`Listen error: ${err.message}`, "err");
+      }
+    }
+
+    function renderGrid(bytes) {
+      const changedAddrs = [];
+      if (state.prevBytes && state.prevBytes.length === bytes.length) {
+        for (let i = 0; i < bytes.length; i++) {
+          if (state.prevBytes[i] !== bytes[i]) {
+            changedAddrs.push(i);
+          }
+        }
+      }
+
+      const maxAddrHex = `0x${Math.max(0, bytes.length - 1).toString(16).toUpperCase().padStart(2, "0")}`;
+      el.gridRange.textContent = `0x00–${maxAddrHex}`;
+
+      if (el.memGrid.children.length !== bytes.length) {
+        el.memGrid.innerHTML = "";
+        for (let addr = 0; addr < bytes.length; addr++) {
+          const cell = document.createElement("div");
+          cell.className = "cell";
+          cell.dataset.addr = String(addr);
+          cell.addEventListener("click", () => {
+            state.selectedAddr = addr;
+            if (state.chimeEnabled && state.prevBytes) {
+              playByteChime(state.prevBytes[addr]);
+            }
+            document.querySelectorAll(".cell.selected").forEach((n) => n.classList.remove("selected"));
+            cell.classList.add("selected");
+            triggerListen(addr, { silentCooldown: false });
+          });
+          el.memGrid.appendChild(cell);
+        }
+      }
+
+      for (let addr = 0; addr < bytes.length; addr++) {
+        const val = bytes[addr];
+        const changed = changedAddrs.includes(addr);
+        const cell = el.memGrid.children[addr];
+        if (state.prevBytes && !changed && cell.dataset.rendered === "1") {
+          continue;
+        }
+        cell.dataset.rendered = "1";
+        const addrHex = `0x${addr.toString(16).toUpperCase().padStart(2, "0")}`;
+        const valHex = `0x${val.toString(16).toUpperCase().padStart(2, "0")}`;
+        const hi = (val >> 4) & 0x0F;
+        const lo = val & 0x0F;
+
+        cell.className = "cell" + (val !== 0 ? " nonzero" : "") + (state.selectedAddr === addr ? " selected" : "");
+        cell.innerHTML = "";
+
+        const top = document.createElement("div");
+        top.className = "cell-top";
+        top.innerHTML = `<span class="cell-addr">${addrHex}</span><span class="cell-hex">${valHex}</span>`;
+
+        const dec = document.createElement("div");
+        dec.className = "cell-dec";
+        dec.innerHTML = `<span>dec:${val}</span><span>${hi.toString(16).toUpperCase()}:${lo.toString(16).toUpperCase()}</span>`;
+
+        const nibs = document.createElement("div");
+        nibs.className = "nibble-pair";
+        nibs.appendChild(renderNibbleRow(hi, "HI"));
+        nibs.appendChild(renderNibbleRow(lo, "LO"));
+
+        cell.appendChild(top);
+        cell.appendChild(dec);
+        cell.appendChild(nibs);
+
+        if (changed) {
+          cell.classList.remove("flash");
+          void cell.offsetWidth;
+          cell.classList.add("flash");
+        }
+      }
+
+      if (changedAddrs.length > 0) {
+        const preview = changedAddrs
+          .slice(0, 4)
+          .map((a) => `0x${a.toString(16).toUpperCase().padStart(2, "0")}=0x${bytes[a].toString(16).toUpperCase().padStart(2, "0")}`)
+          .join(", ");
+        addLog(`RAM write detected (${changedAddrs.length} byte(s)): ${preview}`, "ok");
+
+        if (state.chimeEnabled) {
+          changedAddrs.slice(0, 6).forEach((addr, idx) => {
+            playByteChime(bytes[addr], idx * 0.16);
+          });
+        }
+        if (state.followSpotify && state.sdkDeviceId) {
+          triggerListen(changedAddrs[changedAddrs.length - 1], { silentCooldown: true });
+        }
+      }
+
+      state.prevBytes = bytes.slice();
+    }
+
+    function updateTelemetry(health, dump) {
+      const seq = dump.seq ?? health.seq ?? 0;
+      const snap = dump.snapshot_id || health.snapshot_id || "--";
+      const staleCount = dump.stale_read_count ?? health.stale_read_count ?? 0;
+      const isMock = Boolean(health.mock_mode);
+      const isFailover = Boolean(health.failover_mock || dump.failover_mock);
+      const syncMode = health.sync_mode || "SYNC";
+
+      el.seqVal.textContent = String(seq);
+      el.staleVal.textContent = String(staleCount);
+      el.snapVal.textContent = snap.length > 14 ? `${snap.slice(0, 12)}…` : snap;
+      el.snapVal.title = snap;
+      el.bankVal.textContent = `${dump.bank_size || health.bank_size || 48} B`;
+      el.layoutBadge.textContent = `layout: ${health.memory_layout || "unified"}`;
+
+      if (dump.stale_read) {
+        el.staleStat.classList.add("stale-alert");
+        addLog(`Stale CDN read observed (snapshot=${snap})`, "warn");
+      } else {
+        el.staleStat.classList.remove("stale-alert");
+      }
+
+      if (isFailover) {
+        el.modeBadge.className = "badge warn";
+        el.modeBadge.textContent = "FAILOVER MOCK (429)";
+      } else if (isMock) {
+        el.modeBadge.className = "badge mock";
+        el.modeBadge.textContent = "MOCK MODE";
+      } else {
+        el.modeBadge.className = "badge live";
+        el.modeBadge.textContent = "LIVE SPOTIFY";
+      }
+
+      el.syncBtn.className = syncMode === "SYNC" ? "active" : "";
+      el.asyncBtn.className = syncMode === "ASYNC" ? "warn-active" : "";
+      state.lastSeq = seq;
+    }
+
+    async function pollOnce() {
+      try {
+        const [dumpRes, healthRes] = await Promise.all([
+          fetch("/mem/dump"),
+          fetch("/health"),
+        ]);
+        if (!dumpRes.ok || !healthRes.ok) {
+          throw new Error(`HTTP ${dumpRes.status}/${healthRes.status}`);
+        }
+        const [dump, health] = await Promise.all([dumpRes.json(), healthRes.json()]);
+        updateTelemetry(health, dump);
+        renderGrid(dump.bytes || []);
+        el.pollStatus.textContent = `Last poll: ${new Date().toLocaleTimeString()} • seq=${dump.seq}`;
+      } catch (err) {
+        el.pollStatus.textContent = `Poll error: ${err.message}`;
+        el.modeBadge.className = "badge err";
+        el.modeBadge.textContent = "OFFLINE";
+      }
+    }
+
+    function schedulePolling() {
+      if (state.pollTimer) clearInterval(state.pollTimer);
+      if (state.polling) {
+        state.pollTimer = setInterval(pollOnce, 1500);
+      }
+    }
+
+    async function setSyncMode(mode) {
+      try {
+        const res = await fetch("/mode", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sync_mode: mode }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        addLog(`Coherence mode switched to ${mode}`, mode === "SYNC" ? "ok" : "warn");
+        await pollOnce();
+      } catch (err) {
+        addLog(`Mode switch failed: ${err.message}`, "err");
+      }
+    }
+
+    async function initRam() {
+      el.initBtn.disabled = true;
+      try {
+        const res = await fetch("/mem/init", { method: "POST" });
+        const body = await res.json();
+        if (!res.ok) throw new Error(JSON.stringify(body.detail || body));
+        addLog(`RAM zero-initialized (${body.tracks_written} tracks, seq=${body.seq})`, "ok");
+        await pollOnce();
+      } catch (err) {
+        addLog(`RAM init failed: ${err.message}`, "err");
+      } finally {
+        el.initBtn.disabled = false;
+      }
+    }
+
+    async function loadLutMetadata() {
+      try {
+        const res = await fetch("/lut/metadata");
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        state.lut = data.tracks || [];
+        renderLutStrip();
+        addLog(`Loaded 16 LUT tracks (${data.mock ? "mock metadata" : "live Spotify metadata"})`);
+      } catch (err) {
+        addLog(`Failed to load LUT metadata: ${err.message}`, "err");
+      }
+    }
+
+    async function fetchSdkToken() {
+      const res = await fetch("/player/token");
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (data.mock_mode || !data.access_token) return null;
+      return data.access_token;
+    }
+
+    async function initSpotifySdk() {
+      const token = await fetchSdkToken();
+      if (!token) {
+        el.sdkBadge.className = "badge mock";
+        el.sdkBadge.textContent = "Mock Mode (SDK Idle)";
+        return;
+      }
+      if (!window.Spotify || !window.Spotify.Player) {
+        el.sdkBadge.className = "badge warn";
+        el.sdkBadge.textContent = "SDK Script Unavailable";
+        return;
+      }
+      if (state.sdkPlayer) {
+        state.sdkPlayer.disconnect();
+      }
+
+      const player = new window.Spotify.Player({
+        name: "OOS-8 RAM Live Player",
+        getOAuthToken: async (cb) => {
+          const fresh = await fetchSdkToken();
+          if (fresh) cb(fresh);
+        },
+        volume: 0.65,
+      });
+
+      player.addListener("ready", ({ device_id }) => {
+        state.sdkDeviceId = device_id;
+        el.sdkBadge.className = "badge live";
+        el.sdkBadge.textContent = `Ready (${device_id.slice(0, 8)}…)`;
+        addLog(`Spotify Web Playback SDK ready (device_id=${device_id})`, "ok");
+      });
+
+      player.addListener("not_ready", () => {
+        state.sdkDeviceId = null;
+        el.sdkBadge.className = "badge warn";
+        el.sdkBadge.textContent = "Device Not Ready";
+      });
+
+      player.addListener("player_state_changed", (st) => {
+        const track = st?.track_window?.current_track;
+        if (track) {
+          const artists = (track.artists || []).map((a) => a.name).join(", ");
+          el.nowPlaying.textContent = `${track.name}${artists ? " — " + artists : ""}`;
+        }
+      });
+
+      player.addListener("initialization_error", ({ message }) => {
+        el.sdkBadge.className = "badge err";
+        el.sdkBadge.textContent = "Init Error";
+        addLog(`Spotify SDK init error: ${message}`, "err");
+      });
+      player.addListener("authentication_error", ({ message }) => {
+        el.sdkBadge.className = "badge err";
+        el.sdkBadge.textContent = "Auth Error";
+        addLog(`Spotify SDK auth error: ${message}`, "err");
+      });
+      player.addListener("account_error", ({ message }) => {
+        el.sdkBadge.className = "badge err";
+        el.sdkBadge.textContent = "Premium Required";
+        addLog(`Spotify SDK account error: ${message}`, "err");
+      });
+
+      const ok = await player.connect();
+      if (!ok) {
+        el.sdkBadge.className = "badge warn";
+        el.sdkBadge.textContent = "Connect Failed";
+      }
+      state.sdkPlayer = player;
+    }
+
+    window.onSpotifyWebPlaybackSDKReady = () => {
+      initSpotifySdk().catch((err) => addLog(`SDK setup failed: ${err.message}`, "err"));
+    };
+
+    el.pollBtn.addEventListener("click", () => {
+      state.polling = !state.polling;
+      el.pollBtn.textContent = state.polling ? "Polling: ON (1.5s)" : "Polling: PAUSED";
+      el.pollBtn.className = state.polling ? "active" : "warn-active";
+      schedulePolling();
+    });
+    el.refreshNowBtn.addEventListener("click", pollOnce);
+    el.syncBtn.addEventListener("click", () => setSyncMode("SYNC"));
+    el.asyncBtn.addEventListener("click", () => setSyncMode("ASYNC"));
+    el.initBtn.addEventListener("click", initRam);
+
+    el.chimeBtn.addEventListener("click", () => {
+      state.chimeEnabled = !state.chimeEnabled;
+      if (state.chimeEnabled) {
+        ensureAudioCtx();
+        playTone(NIBBLE_FREQS[0xF], 0, 0.09);
+      }
+      el.chimeBtn.textContent = state.chimeEnabled ? "ON" : "OFF";
+      el.chimeBtn.className = state.chimeEnabled ? "active" : "";
+    });
+
+    el.testChimeBtn.addEventListener("click", () => {
+      ensureAudioCtx();
+      NIBBLE_FREQS.forEach((freq, i) => playTone(freq, i * 0.07, 0.08));
+      addLog("Played 0x0–0xF chiptune reference scale");
+    });
+
+    el.followSpotifyBtn.addEventListener("click", () => {
+      state.followSpotify = !state.followSpotify;
+      el.followSpotifyBtn.textContent = state.followSpotify ? "ON" : "OFF";
+      el.followSpotifyBtn.className = state.followSpotify ? "active" : "";
+    });
+
+    el.activateSdkBtn.addEventListener("click", () => {
+      initSpotifySdk().catch((err) => addLog(`SDK reconnect error: ${err.message}`, "err"));
+    });
+
+    (async () => {
+      await loadLutMetadata();
+      await pollOnce();
+      schedulePolling();
+    })();
+  </script>
+  <script src="https://sdk.scdn.co/spotify-player.js" async></script>
+</body>
+</html>
