@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Out-of-Sync Computer · debug</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --panel2: #1d212a; --line: #2a2f3a; --text: #e6e8ee;
+    --dim: #8a90a0; --accent: #7aa2ff; --ok: #4cc38a; --warn: #f2b84b; --err: #ff6b6b; --busy: #b48cff;
+    --twitch: #a970ff; --lichess: #e8e8e8; --spotify: #1ed760; --maps: #4c8bf5; --strava: #fc5200;
+    --wiki: #c8ccd4; --cu: #ff9f43;
+    font-family: ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-size: 13px; }
+  header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line);
+           position: sticky; top: 0; background: var(--bg); z-index: 5; flex-wrap: wrap; }
+  header h1 { font-size: 15px; margin: 0 8px 0 0; font-weight: 600; }
+  .badge { padding: 2px 8px; border-radius: 999px; font-weight: 600; font-size: 12px; background: var(--panel2); border: 1px solid var(--line); }
+  .badge.RUNNING { color: var(--ok); border-color: var(--ok); }
+  .badge.WAITING, .badge.LOADING { color: var(--warn); border-color: var(--warn); }
+  .badge.FAULT { color: var(--err); border-color: var(--err); }
+  .badge.paused { color: var(--warn); }
+  button, select, input[type=text] { background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+           border-radius: 6px; padding: 5px 10px; font: inherit; }
+  button:hover { border-color: var(--accent); cursor: pointer; }
+  .spacer { flex: 1; }
+  .stat { color: var(--dim); } .stat b { color: var(--text); font-variant-numeric: tabular-nums; }
+  main { padding: 14px 16px; display: grid; gap: 14px; grid-template-columns: 1.15fr 1fr 1.1fr; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-width: 0; }
+  .panel h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: 0 0 10px; font-weight: 600; }
+  .wide { grid-column: 1 / -1; }
+  .span2 { grid-column: span 2; }
+
+  /* pipeline */
+  .pipe { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; align-items: stretch; }
+  .dev { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px; position: relative;
+         border-top: 3px solid var(--c); transition: box-shadow .15s, transform .15s; min-width: 0; }
+  .dev .name { font-weight: 700; font-size: 12px; } .dev .app { color: var(--c); font-size: 11px; font-weight: 600; }
+  .dev .lbl { color: var(--dim); font-size: 10.5px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dev .last { margin-top: 6px; font-family: ui-monospace, Consolas, monospace; font-size: 11px; min-height: 30px; }
+  .dev .nums { color: var(--dim); font-size: 10.5px; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .dev.active { box-shadow: 0 0 0 2px var(--c), 0 0 18px -4px var(--c); transform: translateY(-2px); }
+  .dev.err { box-shadow: 0 0 0 2px var(--err); }
+  .dev .dot { position: absolute; top: 8px; right: 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+  .dev.active .dot { background: var(--c); animation: pulse .8s infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
+  .flow { margin-top: 10px; color: var(--dim); font-size: 11.5px; }
+  .flow span { color: var(--text); }
+
+  /* phases */
+  .phases { display: flex; gap: 6px; margin: 4px 0 12px; flex-wrap: wrap; }
+  .ph { padding: 3px 9px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--line); color: var(--dim); font-size: 11.5px; }
+  .ph.on { color: var(--bg); background: var(--cu); border-color: var(--cu); font-weight: 700; }
+  .regs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .reg { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px; text-align: center; }
+  .reg .k { color: var(--dim); font-size: 11px; } .reg .v { font: 600 20px ui-monospace, Consolas, monospace; }
+  .reg .d { color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .reg.flag .v { font-size: 18px; } .reg.flag.set .v { color: var(--ok); }
+  .now { margin-top: 10px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--dim); min-height: 18px; }
+  .now b { color: var(--text); }
+
+  /* memory */
+  .mem { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; }
+  .cell { background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; padding: 3px 0; text-align: center;
+          font: 12px ui-monospace, Consolas, monospace; position: relative; transition: background .4s; }
+  .cell .a { display: block; font-size: 9px; color: var(--dim); }
+  .cell.prog { border-color: #34405a; }
+  .cell.reg { border-color: var(--spotify); }
+  .cell.pc { outline: 2px solid var(--cu); }
+  .cell.flash { background: #2c4a37; }
+  .cell.readflash { background: #263552; }
+  .legend { color: var(--dim); font-size: 11px; margin-top: 8px; display: flex; gap: 12px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; border: 1px solid; }
+
+  /* job / listing */
+  .jobhead { margin-bottom: 8px; } .jobhead .q { font-size: 15px; font-weight: 600; }
+  .listing { font: 12px ui-monospace, Consolas, monospace; background: var(--panel2); border: 1px solid var(--line);
+             border-radius: 8px; padding: 6px 0; max-height: 230px; overflow: auto; }
+  .listing div { padding: 1px 10px; white-space: pre; } .listing .cur { background: #3a2a14; color: #ffd29a; }
+  .listing .addr { color: var(--dim); }
+  .outs { margin-top: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .out { background: #2a1a10; border: 1px solid var(--strava); color: #ffb08a; border-radius: 6px; padding: 3px 8px; font-weight: 700; }
+  .out a { color: inherit; }
+  .muted { color: var(--dim); }
+
+  /* tables */
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th { text-align: left; color: var(--dim); font-weight: 600; padding: 4px 6px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
+  td { padding: 3px 6px; border-bottom: 1px solid #20242d; vertical-align: top; }
+  td.mono, .mono { font-family: ui-monospace, Consolas, monospace; }
+  .scroll { max-height: 330px; overflow: auto; }
+  tr.error td { color: var(--err); } tr.slipped td, tr.stale td { color: var(--warn); }
+  .ok { color: var(--ok); } .bad { color: var(--err); }
+  .chatbox { display: flex; gap: 6px; margin-bottom: 10px; } .chatbox input { flex: 1; }
+  .hint { color: var(--dim); font-size: 11.5px; margin: 0 0 8px; }
+  .filters { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  .tag { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 700; color: var(--bg); background: var(--c); }
+  @media (max-width: 1200px) { main { grid-template-columns: 1fr 1fr; } .pipe { grid-template-columns: repeat(4, 1fr); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Out-of-Sync Computer</h1>
+  <span id="state" class="badge">…</span>
+  <span id="paused" class="badge paused" hidden>paused</span>
+  <span class="stat">cycle <b id="cycle">0</b></span>
+  <span class="stat">clock slips <b id="slips">0</b></span>
+  <span class="stat">queue <b id="queue">0</b> jobs · <b id="inq">0</b> inputs</span>
+  <span class="spacer"></span>
+  <label class="stat">clock
+    <select id="clock"><option value="self">self-timed</option><option value="wiki">Wikipedia</option><option value="manual">manual</option></select>
+  </label>
+  <label class="stat">mode
+    <select id="sync"><option>SYNC</option><option>ASYNC</option></select>
+  </label>
+  <button data-act="step" title="one clock tick">Step</button>
+  <button data-act="pause">Pause</button>
+  <button data-act="run">Run</button>
+  <button data-act="skip">Skip job</button>
+  <span id="conn" class="badge">connecting</span>
+</header>
+
+<main>
+  <section class="panel wide">
+    <h2>Bus: which app is working right now</h2>
+    <div class="pipe" id="pipe"></div>
+    <div class="flow">Flow: <span>Twitch chat</span> → compile → <span>Lichess</span> (boot disk, optional) → flash <span>Spotify</span> memory → per tick: fetch from <span>Spotify</span>, maths on <span>Google Maps</span>, <code>OUT</code> → <span>Strava</span>. Ticks come from <span>Wikipedia</span>, self-timing, or Step.</div>
+  </section>
+
+  <section class="panel">
+    <h2>Control unit</h2>
+    <div class="phases" id="phases"></div>
+    <div class="regs">
+      <div class="reg"><div class="k">A · 0x2D</div><div class="v" id="rA">0x00</div><div class="d" id="rAd">0</div></div>
+      <div class="reg"><div class="k">PC · 0x2E</div><div class="v" id="rPC">0x00</div><div class="d" id="rPCd">0</div></div>
+      <div class="reg flag" id="fZ"><div class="k">Z</div><div class="v">0</div><div class="d">zero</div></div>
+      <div class="reg flag" id="fC"><div class="k">C</div><div class="v">0</div><div class="d">carry / borrow</div></div>
+    </div>
+    <div class="now" id="now"></div>
+    <p class="hint" style="margin-top:10px">Registers are values the CU last saw going to or from Spotify memory (0x2D–0x2F); the CU itself stores nothing.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Memory (Spotify bank 0)</h2>
+    <div class="mem" id="mem"></div>
+    <div class="legend">
+      <span><i style="border-color:#34405a"></i>program</span>
+      <span><i style="border-color:var(--spotify)"></i>registers</span>
+      <span><i style="border-color:var(--cu);background:transparent;outline:2px solid var(--cu)"></i>PC</span>
+      <span><i style="background:#2c4a37;border-color:#2c4a37"></i>write</span>
+      <span><i style="background:#263552;border-color:#263552"></i>read</span>
+      <button id="memrefresh" style="padding:1px 8px">re-read from memory</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Current job</h2>
+    <div class="jobhead" id="jobhead"><span class="muted">No job. Type maths in Twitch chat (or below).</span></div>
+    <div class="listing" id="listing"></div>
+    <div class="outs" id="outs"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Input (Twitch chat)</h2>
+    <p class="hint">Messages typed here go through the same parser as Twitch chat, as the broadcaster.</p>
+    <form class="chatbox" id="chatform">
+      <input type="text" id="chattext" placeholder="1+1 · what's 7 + 2 - 4? · !in 42 · !pause" autocomplete="off">
+      <button>Send</button>
+    </form>
+    <div class="scroll" style="max-height:240px"><table><tbody id="chatlog"></tbody></table></div>
+  </section>
+
+  <section class="panel span2">
+    <h2>Finished jobs (result on Strava vs. reference check)</h2>
+    <div class="scroll" style="max-height:290px">
+      <table><thead><tr><th>#</th><th>from</th><th>typed</th><th>status</th><th>Strava output</th><th>expected</th><th>steps</th></tr></thead>
+      <tbody id="jobs"></tbody></table>
+    </div>
+  </section>
+
+  <section class="panel wide">
+    <h2>Bus log</h2>
+    <div class="filters">
+      <label class="stat">device <select id="fdev"><option value="">all</option></select></label>
+      <label class="stat"><input type="checkbox" id="ferr"> errors &amp; desyncs only</label>
+      <label class="stat"><input type="checkbox" id="fticks" checked> show clock ticks</label>
+      <label class="stat"><input type="checkbox" id="fpause"> freeze</label>
+      <span class="stat">avg latency: <span id="lat"></span></span>
+    </div>
+    <div class="scroll" style="max-height:380px">
+      <table><thead><tr><th>time</th><th>cyc</th><th>job</th><th>from → to</th><th>op</th><th>addr</th><th>data</th><th>ms</th><th>phase</th><th>note</th></tr></thead>
+      <tbody id="log"></tbody></table>
+    </div>
+  </section>
+</main>
+
+<script>
+const DEVICES = [
+  {id: "TWITCH_IN",   app: "Twitch",      role: "input",   c: "--twitch"},
+  {id: "WIKI_CLK",    app: "Wikipedia",   role: "clock",   c: "--wiki"},
+  {id: "N8N_CU",      app: "control unit",role: "stand-in for n8n", c: "--cu"},
+  {id: "LICHESS_HDD", app: "Lichess",     role: "hard drive", c: "--lichess"},
+  {id: "SPOTIFY_RAM", app: "Spotify",     role: "memory",  c: "--spotify"},
+  {id: "MAPS_ALU",    app: "Google Maps", role: "ALU",     c: "--maps"},
+  {id: "STRAVA_GPU",  app: "Strava",      role: "output",  c: "--strava"},
+];
+const CLOCK_ALIASES = {SELF_CLK: "WIKI_CLK", MANUAL_CLK: "WIKI_CLK"};
+const DEVLABEL = {MAPS_ALU: "alu", SPOTIFY_RAM: "memory", STRAVA_GPU: "output", LICHESS_HDD: "disk"};
+const OPS = {0x00:["HALT",0],0x01:["LOAD",1],0x02:["LOADI",1],0x03:["STORE",1],0x0F:["NOP",0],0x10:["ADD",1],
+  0x11:["ADDI",1],0x12:["SUB",1],0x13:["SUBI",1],0x20:["JMP",1],0x21:["JZ",1],0x22:["JNZ",1],0x23:["JC",1],
+  0x30:["IN",0],0x31:["OUT",0]};
+const PHASES = ["load","boot","fetch","decode","pc+2","execute","writeback","output"];
+const FLAGBITS = {0:[0,0],1:[1,0],2:[0,1],3:[1,1]};   // FLAGS byte -> [Z, C], same table as the CU
+const $ = id => document.getElementById(id);
+const hx = n => "0x" + n.toString(16).toUpperCase().padStart(2, "0");
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+const mem = new Array(48).fill(0);
+let progLen = 0, pc = 0, curJob = null, lastState = null;
+const stats = {};       // device -> {n, err, sum, last}
+const active = {};      // device -> timestamp it became active
+const devEls = {};
+
+// ---- pipeline tiles
+for (const d of DEVICES) {
+  const el = document.createElement("div");
+  el.className = "dev"; el.style.setProperty("--c", `var(${d.c})`);
+  el.innerHTML = `<span class="dot"></span><div class="app">${d.app}</div><div class="name">${d.id}</div>
+    <div class="lbl" title="">${d.role}</div><div class="last muted">idle</div><div class="nums"></div>`;
+  $("pipe").appendChild(el); devEls[d.id] = el; stats[d.id] = {n: 0, err: 0, sum: 0, last: null};
+  const o = document.createElement("option"); o.value = d.id; o.textContent = d.id; $("fdev").appendChild(o);
+}
+for (const p of PHASES) { const s = document.createElement("span"); s.className = "ph"; s.textContent = p; s.dataset.p = p; $("phases").appendChild(s); }
+
+// ---- memory grid
+const cells = [];
+for (let i = 0; i < 48; i++) {
+  const c = document.createElement("div"); c.className = "cell"; c.innerHTML = `<span class="a">${hx(i)}</span><span class="v">00</span>`;
+  if (i >= 0x2D) c.classList.add("reg");
+  $("mem").appendChild(c); cells.push(c);
+}
+function setCell(i, v, kind) {
+  if (i < 0 || i >= 48) return;
+  mem[i] = v; cells[i].querySelector(".v").textContent = hx(v).slice(2);
+  if (kind) { cells[i].classList.add(kind); setTimeout(() => cells[i].classList.remove(kind), 600); }
+}
+function renderMem() {
+  cells.forEach((c, i) => { c.classList.toggle("prog", i < progLen); c.classList.toggle("pc", i === pc && progLen > 0); });
+  pc = mem[0x2E];
+  $("rA").textContent = hx(mem[0x2D]); $("rAd").textContent = mem[0x2D];
+  $("rPC").textContent = hx(mem[0x2E]); $("rPCd").textContent = mem[0x2E];
+  const [z, c] = FLAGBITS[mem[0x2F]] || [0, 0];
+  $("fZ").classList.toggle("set", !!z); $("fZ").querySelector(".v").textContent = z;
+  $("fC").classList.toggle("set", !!c); $("fC").querySelector(".v").textContent = c;
+  cells.forEach((el, i) => el.classList.toggle("pc", i === mem[0x2E] && progLen > 0));
+  renderListing();
+}
+function renderListing() {
+  if (!progLen) { $("listing").innerHTML = ""; return; }
+  let html = "";
+  for (let a = 0; a < progLen; a += 2) {
+    const [name, hasArg] = OPS[mem[a]] || [null, 0];
+    const text = name ? (hasArg ? `${name} ${mem[a + 1]}` : name) : `.byte ${mem[a]}, ${mem[a + 1]}`;
+    html += `<div class="${a === mem[0x2E] ? "cur" : ""}"><span class="addr">${hx(a)}</span>  ${hx(mem[a]).slice(2)} ${hx(mem[a+1]).slice(2)}  ${esc(text)}</div>`;
+  }
+  $("listing").innerHTML = html;
+  const cur = $("listing").querySelector(".cur"); if (cur) cur.scrollIntoView({block: "nearest"});
+}
+
+// ---- frames
+function devOf(f) {
+  const src = CLOCK_ALIASES[f.src] || f.src, dst = CLOCK_ALIASES[f.dst] || f.dst;
+  if (f.status === "start") return dst;
+  return src === "N8N_CU" ? dst : src;
+}
+const logRows = [];
+let lastSeq = 0;
+function onFrame(f) {
+  if (f.seq <= lastSeq) return;          // already seen (history is replayed on reconnect)
+  lastSeq = f.seq;
+  const dev = devOf(f);
+  // device tiles
+  if (devEls[dev]) {
+    const st = stats[dev];
+    if (f.status === "start") { active[dev] = Date.now(); devEls[dev].classList.add("active"); }
+    if (f.status === "done" || f.status === "error" || f.op === "TICK" || f.op === "JOB" || f.op === "LOG") {
+      if (f.status !== "start") { st.n++; if (f.latency_ms != null) { st.sum += f.latency_ms; st.last = f.latency_ms; } }
+      if (f.error) { st.err++; devEls[dev].classList.add("err"); setTimeout(() => devEls[dev].classList.remove("err"), 2500); }
+      if (f.op === "TICK" || f.op === "LOG" || f.op === "JOB") { devEls[dev].classList.add("active"); setTimeout(() => devEls[dev].classList.remove("active"), 350); }
+      else devEls[dev].classList.remove("active");
+      const what = f.op === "TICK" ? (f.status === "slipped" ? "TICK (slipped!)" : `TICK ${f.info?.title ? "· " + f.info.title : ""}`)
+                 : f.op === "LOG" ? (f.note || "") : `${f.op} ${f.addr ?? ""} ${f.data ?? ""}`;
+      devEls[dev].querySelector(".last").textContent = f.error ? `${f.error.code}: ${f.error.message}` : what;
+      devEls[dev].querySelector(".nums").textContent = `${st.n} ops` + (st.last != null ? ` · last ${st.last} ms · avg ${Math.round(st.sum / Math.max(1, st.n))} ms` : "") + (st.err ? ` · ${st.err} errors` : "");
+    }
+  }
+  if (f.src === "N8N_CU" && f.status === "start" && devEls.N8N_CU) { devEls.N8N_CU.querySelector(".last").textContent = `${f.phase}: ${f.op} → ${f.dst}`; }
+  // phase pills
+  if (f.phase) document.querySelectorAll(".ph").forEach(p => p.classList.toggle("on", p.dataset.p === f.phase));
+  if (f.op === "DECODE") $("now").innerHTML = `executing <b>${esc(f.note)}</b> at ${esc(f.pc)} (${esc(f.op_class)})`;
+  if (f.op === "STALL") $("now").innerHTML = `<b style="color:var(--warn)">${esc(f.note)}</b>`;
+  if (f.op === "BRANCH") $("now").innerHTML += ` · <b>${esc(f.note)}</b>`;
+  // memory mirror
+  const addr = f.addr && /^0x/i.test(f.addr) ? parseInt(f.addr, 16) : null;
+  if (f.op === "IMAGE" && f.image) { progLen = f.image.length; for (let i = 0; i < 48; i++) setCell(i, i < progLen ? parseInt(f.image[i], 16) : 0, "flash"); }
+  if (f.status === "done" && f.dst === "N8N_CU" && f.src === "SPOTIFY_RAM" && addr != null && f.data && /^0x/i.test(f.data)) {
+    if (f.op === "READ") setCell(addr, parseInt(f.data, 16), "readflash");
+    if (f.op === "WRITE") setCell(addr, parseInt(f.data, 16), "flash");
+  }
+  if (f.op === "JOB") {
+    curJob = {id: f.job_id, note: f.note, outs: []};
+    $("jobhead").innerHTML = `<div class="q">#${f.job_id} ${esc(f.note)}</div><div class="muted mono">${esc((f.asm || "").split("\n").filter(l => l.trim() && !l.trim().startsWith(";")).map(l => l.trim()).join(" · "))}</div>`;
+    $("outs").innerHTML = "";
+  }
+  if (f.src === "STRAVA_GPU" && f.status === "done") {
+    const url = f.info?.activity_url || f.info?.preview_url;
+    const v = parseInt(f.data, 16);
+    $("outs").insertAdjacentHTML("beforeend", `<span class="out">${url ? `<a href="${esc(url)}" target="_blank">${v} ↗</a>` : v}</span>`);
+  }
+  if (f.op === "DONE" && f.result) addJob(f.result);
+  if (f.src === "TWITCH_IN" && f.op === "LOG") addChat(f);
+  if (["IMAGE","WRITE","READ","DONE","JOB"].includes(f.op)) renderMem();
+  addLog(f);
+}
+function addChat(f) {
+  const tr = document.createElement("tr");
+  tr.innerHTML = `<td class="muted mono">${new Date(f.timestamps_ms?.completed || Date.now()).toLocaleTimeString()}</td><td>${esc(f.note)}</td>`;
+  $("chatlog").prepend(tr);
+  while ($("chatlog").children.length > 200) $("chatlog").lastChild.remove();
+}
+function addJob(r) {
+  const outs = (r.outputs || []).map(o => (o.activity_url || o.preview_url) ? `<a class="out" href="${esc(o.activity_url || o.preview_url)}" target="_blank">${o.value}</a>` : `<span class="out">${o.value}</span>`).join(" ");
+  const status = r.status === "halted" ? (r.correct ? `<span class="ok">✓ done</span>` : `<span class="bad">✗ wrong</span>`) : `<span class="bad">${esc(r.status)}</span> <span class="muted">${esc(r.note)}</span>`;
+  const tr = document.createElement("tr");
+  tr.innerHTML = `<td>${r.id}</td><td>${esc(r.author)}</td><td class="mono">${esc(r.text)}</td><td>${status}</td><td>${outs || '<span class="muted">none</span>'}</td><td class="mono muted">${esc(JSON.stringify(r.expected))}</td><td>${r.steps}</td>`;
+  $("jobs").prepend(tr);
+}
+function rowMatches(f) {
+  if (!$("fticks").checked && f.op === "TICK" && f.status !== "slipped") return false;
+  if ($("ferr").checked && !(f.error || f.status === "slipped" || f.info?.stale || f.info?.stale_read || f.op === "STALL")) return false;
+  const want = $("fdev").value; if (want && f.src !== want && f.dst !== want && devOf(f) !== want) return false;
+  return true;
+}
+function addLog(f) {
+  if (f.status === "start") return;      // log completions only; tiles show in-flight calls
+  logRows.push(f); if (logRows.length > 3000) logRows.shift();
+  if ($("fpause").checked || !rowMatches(f)) return;
+  $("log").prepend(logRow(f));
+  while ($("log").children.length > 600) $("log").lastChild.remove();
+  updateLat();
+}
+function logRow(f) {
+  const tr = document.createElement("tr");
+  const stale = f.info?.stale || f.info?.stale_read;
+  if (f.error) tr.className = "error"; else if (f.status === "slipped") tr.className = "slipped"; else if (stale) tr.className = "stale";
+  const d = DEVICES.find(x => x.id === devOf(f));
+  const t = new Date(f.timestamps_ms?.completed || Date.now());
+  const note = f.error ? `${f.error.code}: ${f.error.message}` : (f.note || (f.replay ? "replay/fake" : "")) + (stale ? " (stale!)" : "");
+  tr.innerHTML = `<td class="mono muted">${t.toLocaleTimeString()}.${String(t.getMilliseconds()).padStart(3,"0")}</td><td>${f.cycle_id ?? ""}</td><td>${f.job_id ?? ""}</td>
+    <td>${d ? `<span class="tag" style="--c:var(${d.c})">${esc(f.src)}</span>` : esc(f.src)} → ${esc(f.dst)}</td><td class="mono">${esc(f.op)}</td>
+    <td class="mono">${esc(f.addr ?? "")}</td><td class="mono">${esc(f.data ?? "")}</td><td>${f.latency_ms ?? ""}</td><td class="muted">${esc(f.phase ?? "")}</td><td>${esc(note)}</td>`;
+  return tr;
+}
+function redrawLog() { $("log").innerHTML = ""; for (const f of logRows.slice(-600)) if (rowMatches(f)) $("log").prepend(logRow(f)); }
+["fdev","ferr","fticks"].forEach(id => $(id).addEventListener("change", redrawLog));
+function updateLat() {
+  $("lat").innerHTML = DEVICES.filter(d => stats[d.id].n && stats[d.id].sum).map(d => `<span class="tag" style="--c:var(${d.c})">${d.app}</span> ${Math.round(stats[d.id].sum / stats[d.id].n)} ms`).join(" · ");
+}
+
+// ---- state
+function onState(s) {
+  lastState = s;
+  $("state").textContent = s.state; $("state").className = "badge " + s.state;
+  $("paused").hidden = !s.paused;
+  $("cycle").textContent = s.cycle; $("slips").textContent = s.slips;
+  $("queue").textContent = s.queue.jobs; $("inq").textContent = s.queue.inputs;
+  if (document.activeElement !== $("clock")) $("clock").value = s.clock;
+  if (document.activeElement !== $("sync")) $("sync").value = s.sync_mode;
+  for (const [k, v] of Object.entries(DEVLABEL)) { const el = devEls[k]?.querySelector(".lbl"); if (el) { el.textContent = s.devices[v]; el.title = s.devices[v]; } }
+  devEls.N8N_CU.querySelector(".lbl").textContent = `stand-in for n8n · ${s.pc_via_alu ? "PC+2 on Maps" : "PC+2 by table"}`;
+  devEls.WIKI_CLK.querySelector(".lbl").textContent = {self: "self-timed (not Wikipedia)", wiki: "live Wikipedia edits", manual: "manual Step"}[s.clock];
+  if (!s.job && s.state !== "LOADING") document.querySelectorAll(".ph").forEach(p => p.classList.remove("on"));
+}
+
+// ---- controls
+const post = (path, body) => fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}).then(r => r.json());
+document.querySelectorAll("button[data-act]").forEach(b => b.onclick = () => post("/control", {action: b.dataset.act}).then(onState));
+$("clock").onchange = e => post("/control", {action: "clock", value: e.target.value}).then(onState);
+$("sync").onchange = e => post("/control", {action: "sync", value: e.target.value}).then(onState);
+$("chatform").onsubmit = e => { e.preventDefault(); const t = $("chattext").value.trim(); if (t) post("/chat", {text: t, author: "dashboard"}); $("chattext").value = ""; };
+$("memrefresh").onclick = () => fetch("/memory").then(r => r.json()).then(b => { if (b.bytes) { b.bytes.slice(0, 48).forEach((v, i) => setCell(i, v, "readflash")); renderMem(); } else alert(JSON.stringify(b.error)); });
+
+// ---- connection
+function connect() {
+  const es = new EventSource("/events");
+  es.onopen = () => { $("conn").textContent = "live"; $("conn").style.color = "var(--ok)"; };
+  es.onerror = () => { $("conn").textContent = "reconnecting"; $("conn").style.color = "var(--warn)"; };
+  es.addEventListener("frame", e => onFrame(JSON.parse(e.data)));
+  es.addEventListener("state", e => onState(JSON.parse(e.data)));
+}
+renderMem(); connect();
+</script>
+</body>
+</html>
