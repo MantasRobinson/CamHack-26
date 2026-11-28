@@ -1,8 +1,11 @@
 import json
+import threading
 
 import pytest
+import requests
 
-from wikiclock import WikiClock, cli, iter_sse_events
+from wikiclock import ClockHub, WikiClock, cli, iter_sse_events
+from wikiclock.web import create_server
 
 
 def _edit(
@@ -154,3 +157,132 @@ def test_cli_demo_text_and_json(capsys):
     assert second["edge"] == "FALLING"
     assert second["cycle"] == 1
     assert second["delta"] < 0
+
+
+def test_process_with_pulse_reports_ignored_and_triggered_edits():
+    clock = WikiClock(divider=2)
+
+    # First edit: negative while LOW -> filtered/passed filters, matched=False, triggered=False.
+    pulse_ignored, tick_ignored = clock.process_with_pulse(_edit(-25, title="WrongSign"), now=10.0)
+    assert tick_ignored is None
+    assert pulse_ignored is not None
+    assert pulse_ignored["matched"] is False
+    assert pulse_ignored["triggered"] is False
+    assert pulse_ignored["progress"] == 0
+
+    # Second edit: positive (1/2 toward RISING).
+    pulse_hit1, tick_hit1 = clock.process_with_pulse(_edit(30, title="HitOne"), now=11.0)
+    assert tick_hit1 is None
+    assert pulse_hit1 is not None
+    assert pulse_hit1["matched"] is True
+    assert pulse_hit1["triggered"] is False
+    assert pulse_hit1["progress"] == 1
+    assert pulse_hit1["divider"] == 2
+
+    # Third edit: positive (2/2 -> RISING edge).
+    pulse_hit2, tick_hit2 = clock.process_with_pulse(_edit(45, title="HitTwo"), now=12.0)
+    assert tick_hit2 is not None
+    assert tick_hit2.edge == "RISING"
+    assert pulse_hit2 is not None
+    assert pulse_hit2["matched"] is True
+    assert pulse_hit2["triggered"] is True
+    assert pulse_hit2["edge"] == "RISING"
+    assert pulse_hit2["progress"] == 2
+
+    snap = clock.snapshot()
+    assert snap["config"] == {
+        "divider": 2,
+        "wiki": "enwiki",
+        "namespace": 0,
+        "include_bots": False,
+        "min_delta": 1,
+    }
+    assert snap["state"]["level"] == 1
+    assert snap["state"]["cycle"] == 1
+    assert snap["state"]["ticks"] == 1
+
+
+def test_clock_hub_config_update_and_validation():
+    clock = WikiClock(divider=3)
+    hub = ClockHub(clock, mode="demo")
+    q = hub.subscribe()
+
+    hub.publish_event(_edit(25, title="PartialHit"), now=5.0)
+    assert clock._edge_hits == 1
+
+    snap = hub.update_config({"divider": 5, "wiki": "all", "min_delta": 50})
+    assert snap["config"]["divider"] == 5
+    assert snap["config"]["wiki"] == "all"
+    assert snap["config"]["min_delta"] == 50
+    assert snap["state"]["edge_hits"] == 0
+
+    events = []
+    while not q.empty():
+        events.append(q.get_nowait())
+    assert [ev[0] for ev in events] == ["pulse", "config"]
+    assert events[1][1]["config"]["divider"] == 5
+
+    with pytest.raises(ValueError):
+        hub.update_config({"divider": 0})
+    with pytest.raises(ValueError):
+        hub.update_config({"min_delta": 0})
+    with pytest.raises(ValueError):
+        hub.update_config({"unknown": 1})
+
+
+def test_web_server_html_state_config_and_sse():
+    hub = ClockHub(WikiClock(), mode="demo")
+    stop_event = threading.Event()
+    server = create_server(hub, host="127.0.0.1", port=0, stop_event=stop_event)
+    port = server.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+    thread.start()
+
+    try:
+        html_resp = requests.get(f"{base_url}/", timeout=5)
+        assert html_resp.status_code == 200
+        assert "text/html" in html_resp.headers["Content-Type"]
+        assert "scopeCanvas" in html_resp.text
+        assert "WIKICLOCK" in html_resp.text
+
+        state_resp = requests.get(f"{base_url}/api/state", timeout=5)
+        assert state_resp.status_code == 200
+        state_json = state_resp.json()
+        assert {"config", "state", "ticks", "pulses"} <= set(state_json.keys())
+
+        cfg_ok = requests.post(f"{base_url}/api/config", json={"divider": 2}, timeout=5)
+        assert cfg_ok.status_code == 200
+        assert cfg_ok.json()["config"]["divider"] == 2
+
+        cfg_bad = requests.post(f"{base_url}/api/config", json={"divider": 0}, timeout=5)
+        assert cfg_bad.status_code == 400
+
+        # Reset divider to 1 so a single positive edit triggers a tick.
+        assert requests.post(f"{base_url}/api/config", json={"divider": 1}, timeout=5).status_code == 200
+
+        with requests.get(f"{base_url}/events", stream=True, timeout=5) as sse_resp:
+            assert sse_resp.status_code == 200
+            stream = iter_sse_events(sse_resp.iter_lines(chunk_size=1, decode_unicode=True))
+            ev_name, ev_data, _ = next(stream)
+            assert ev_name == "init"
+            assert json.loads(ev_data)["mode"] == "demo"
+
+            hub.publish_event(_edit(256, title="SSE_Live_Test"), now=1234.5)
+
+            ev_pulse_name, ev_pulse_data, _ = next(stream)
+            assert ev_pulse_name == "pulse"
+            assert json.loads(ev_pulse_data)["title"] == "SSE_Live_Test"
+
+            ev_tick_name, ev_tick_data, _ = next(stream)
+            assert ev_tick_name == "tick"
+            tick_payload = json.loads(ev_tick_data)
+            assert tick_payload["edge"] == "RISING"
+            assert tick_payload["delta"] == 256
+            assert tick_payload["state"]["level"] == 1
+    finally:
+        stop_event.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+

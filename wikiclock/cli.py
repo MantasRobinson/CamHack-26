@@ -9,6 +9,7 @@ import sys
 from collections.abc import Iterator
 
 from .clock import DEFAULT_USER_AGENT, WikiClock, iter_recent_changes
+from .web import serve_ui
 
 
 def _configure_stdio() -> None:
@@ -47,6 +48,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--since", default=None, help="ISO-8601 EventStreams replay start time")
     parser.add_argument("--json", action="store_true", help="emit one JSON object per line")
     parser.add_argument("--demo", action="store_true", help="run offline using synthetic Wikipedia edit events")
+    parser.add_argument("--ui", action="store_true", help="launch the live presentation web visualization")
+    parser.add_argument("--host", default="127.0.0.1", help="bind address for --ui (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8765, help="port for --ui (default: 8765)")
+    parser.add_argument("--no-open", action="store_true", help="do not auto-open browser when running --ui")
     parser.add_argument(
         "--user-agent",
         default=os.environ.get("WIKICLOCK_USER_AGENT", DEFAULT_USER_AGENT),
@@ -71,6 +76,18 @@ def main(argv: list[str] | None = None) -> None:
         )
     except ValueError as exc:
         sys.exit(str(exc))
+
+    if args.ui:
+        serve_ui(
+            clock=clock,
+            host=args.host,
+            port=args.port,
+            demo=args.demo,
+            user_agent=args.user_agent,
+            since=args.since,
+            open_browser=not args.no_open,
+        )
+        return
 
     source_desc = "offline demo" if args.demo else f"live ({args.wiki})"
     ns_desc = "all" if clock.namespace is None else str(clock.namespace)
