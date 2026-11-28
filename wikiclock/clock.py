@@ -86,24 +86,27 @@ class WikiClock:
         self._last_rising_ts: float | None = None
         self._last_freq_hz: float | None = None
 
-    def process(self, event: dict, *, now: float | None = None) -> ClockTick | None:
+    def process_with_pulse(
+        self, event: dict, *, now: float | None = None
+    ) -> tuple[dict | None, ClockTick | None]:
+        """Process one event, returning (pulse_info, clock_tick) when it passes filters."""
         if not isinstance(event, dict):
-            return None
+            return None, None
         meta = event.get("meta")
         if isinstance(meta, dict) and meta.get("domain") == "canary":
-            return None
+            return None, None
         if event.get("type") != "edit":
-            return None
+            return None, None
         if self.wiki is not None and event.get("wiki") != self.wiki:
-            return None
+            return None, None
         if self.namespace is not None and event.get("namespace") != self.namespace:
-            return None
+            return None, None
         if not self.include_bots and event.get("bot"):
-            return None
+            return None, None
 
         length = event.get("length")
         if not isinstance(length, dict):
-            return None
+            return None, None
         old_len = length.get("old")
         new_len = length.get("new")
         if not (
@@ -112,52 +115,97 @@ class WikiClock:
             and isinstance(new_len, int)
             and not isinstance(new_len, bool)
         ):
-            return None
+            return None, None
 
         delta = new_len - old_len
         if abs(delta) < self.min_delta:
-            return None
-
-        want_positive = self.level == 0
-        if (delta > 0) != want_positive:
-            return None
-
-        self._edge_hits += 1
-        if self._edge_hits < self.divider:
-            return None
-        self._edge_hits = 0
+            return None, None
 
         ts = time.time() if now is None else now
-        dt_s = None if self._last_tick_ts is None else max(0.0, ts - self._last_tick_ts)
-        self._last_tick_ts = ts
-
-        self.level = 1 - self.level
-        self.ticks += 1
-        if self.level == 1:
-            edge = "RISING"
-            self.cycle += 1
-            if self._last_rising_ts is not None:
-                cycle_period = ts - self._last_rising_ts
-                if cycle_period > 0:
-                    self._last_freq_hz = 1.0 / cycle_period
-            self._last_rising_ts = ts
-        else:
-            edge = "FALLING"
-
-        meta_uri = (meta.get("uri") if isinstance(meta, dict) else None) or event.get("title_url") or ""
-        return ClockTick(
-            cycle=self.cycle,
-            level=self.level,
-            edge=edge,
-            timestamp=ts,
-            dt_s=dt_s,
-            freq_hz=self._last_freq_hz,
-            delta=delta,
-            wiki=str(event.get("wiki") or ""),
-            title=str(event.get("title") or ""),
-            user=str(event.get("user") or ""),
-            url=str(meta_uri),
+        want_positive = self.level == 0
+        matched = (delta > 0) == want_positive
+        meta_uri = (
+            (meta.get("uri") if isinstance(meta, dict) else None)
+            or event.get("title_url")
+            or ""
         )
+        wiki_name = str(event.get("wiki") or "")
+        title = str(event.get("title") or "")
+        user = str(event.get("user") or "")
+
+        tick: ClockTick | None = None
+        if matched:
+            self._edge_hits += 1
+            if self._edge_hits >= self.divider:
+                self._edge_hits = 0
+                dt_s = None if self._last_tick_ts is None else max(0.0, ts - self._last_tick_ts)
+                self._last_tick_ts = ts
+
+                self.level = 1 - self.level
+                self.ticks += 1
+                if self.level == 1:
+                    edge = "RISING"
+                    self.cycle += 1
+                    if self._last_rising_ts is not None:
+                        cycle_period = ts - self._last_rising_ts
+                        if cycle_period > 0:
+                            self._last_freq_hz = 1.0 / cycle_period
+                    self._last_rising_ts = ts
+                else:
+                    edge = "FALLING"
+
+                tick = ClockTick(
+                    cycle=self.cycle,
+                    level=self.level,
+                    edge=edge,
+                    timestamp=ts,
+                    dt_s=dt_s,
+                    freq_hz=self._last_freq_hz,
+                    delta=delta,
+                    wiki=wiki_name,
+                    title=title,
+                    user=user,
+                    url=str(meta_uri),
+                )
+
+        pulse = {
+            "timestamp": ts,
+            "delta": delta,
+            "wiki": wiki_name,
+            "title": title,
+            "user": user,
+            "url": str(meta_uri),
+            "matched": matched,
+            "triggered": tick is not None,
+            "edge": tick.edge if tick is not None else None,
+            "progress": self.divider if tick is not None else self._edge_hits,
+            "divider": self.divider,
+        }
+        return pulse, tick
+
+    def process(self, event: dict, *, now: float | None = None) -> ClockTick | None:
+        return self.process_with_pulse(event, now=now)[1]
+
+    def snapshot(self) -> dict:
+        return {
+            "config": {
+                "divider": self.divider,
+                "wiki": "all" if self.wiki is None else self.wiki,
+                "namespace": -1 if self.namespace is None else self.namespace,
+                "include_bots": self.include_bots,
+                "min_delta": self.min_delta,
+            },
+            "state": {
+                "level": self.level,
+                "cycle": self.cycle,
+                "ticks": self.ticks,
+                "edge_hits": self._edge_hits,
+                "last_freq_hz": (
+                    round(self._last_freq_hz, 4) if self._last_freq_hz is not None else None
+                ),
+                "last_tick_ts": self._last_tick_ts,
+            },
+        }
 
 
 def iter_sse_events(lines: Iterable[str]) -> Iterator[tuple[str, str, str | None]]:
