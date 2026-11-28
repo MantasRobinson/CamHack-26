@@ -1,0 +1,21 @@
+# MAPS_ALU configuration.
+
+[number_line]
+p0_approx = [-31.6411, 129.0003]  # beside Border Village, WA/SA border; snapped by build_number_line.py
+unit_m = 1000                     # finalised after the spike
+size = 256
+caiguna = [-32.2711, 125.4867]    # W side must stay inside UTC+8:45, which ends shortly east of here
+
+[browser]
+locale = "en-GB"
+# Measured with scripts/detect_display.py: 2880x1800 physical at 200% scaling = 1440x900 logical.
+# Two Maps windows across the top (half width, ~60% height); the bottom 360 px is for the dashboard.
+screen_logical = [1440, 900]
+window_size = [720, 540]
+window_a_pos = [0, 0]
+window_b_pos = [720, 0]
+
+[timing]
+min_request_interval_s = 3.0
+stable_s = 1.0
+load_timeout_s = 30.0
