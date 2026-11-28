@@ -128,6 +128,26 @@ def cmd_get(args) -> None:
         sys.stdout.write(data.decode(errors="replace") + "\n")
 
 
+def cmd_serve(args) -> None:
+    import uvicorn
+
+    from .server import build_service, create_app
+
+    service = build_service(
+        fake=args.fake,
+        sectors=args.sectors,
+        stale_reads=args.stale,
+        state_file=Path(args.state_file),
+    )
+    print(
+        f"[chessdisk] LICHESS_HDD on http://{args.host}:{args.port} "
+        f"mode={service.mode} sectors={service.drive.num_sectors}",
+        file=sys.stderr,
+        flush=True,
+    )
+    uvicorn.run(create_app(service), host=args.host, port=args.port, log_level="warning")
+
+
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(prog="chessdisk", description="A hard drive made of Lichess games.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -148,6 +168,14 @@ def main(argv=None) -> None:
     s.set_defaults(fn=cmd_put)
     s = sub.add_parser("get"); s.add_argument("--start", type=int, default=0)
     s.add_argument("-o", "--output"); s.set_defaults(fn=cmd_get)
+    s = sub.add_parser("serve", help="run the LICHESS_HDD HTTP service on port 8004")
+    s.add_argument("--fake", action="store_true", help="use in-memory FakeLichessClient")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=int(os.environ.get("DISK_PORT", "8004")))
+    s.add_argument("--sectors", type=int, default=16)
+    s.add_argument("--stale", type=int, default=0, help="simulated stale reads in --fake mode")
+    s.add_argument("--state-file", default=str(STATE))
+    s.set_defaults(fn=cmd_serve)
 
     args = p.parse_args(argv)
     args.fn(args)
