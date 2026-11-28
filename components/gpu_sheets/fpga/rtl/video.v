@@ -1,11 +1,12 @@
 // VGA 640x480 @ 60 Hz from the 100 MHz clock (25 MHz pixel enable).
-// The 64x24 framebuffer is scaled x10 to 640x240 and centred vertically (lines 120..359).
-// Pixel counters avoid any division: sub-pixel counters step 0..9.
+// The 64x52 framebuffer is scaled x10 across and x9 down to 640x468, centred vertically
+// (lines 6..473), so a 4x4-pixel tile is 40x36: nearly square.
+// Pixel counters avoid any division: sub-pixel counters step 0..9 (x) and 0..8 (y).
 
 module vga_out (
     input  wire        clk,
     input  wire        rst,
-    output wire [10:0] fb_addr,     // to gpu_core.vga_addr (read latency 1 clock)
+    output wire [11:0] fb_addr,     // to gpu_core.vga_addr (read latency 1 clock)
     input  wire [3:0]  fb_q,
     output reg  [3:0]  red,
     output reg  [3:0]  green,
@@ -17,7 +18,7 @@ module vga_out (
     wire pe = (div == 2'd3);                     // one pixel every 4 clocks
     reg [9:0] h = 10'd0, v = 10'd0;
     reg [5:0] fbx = 6'd0;  reg [3:0] subx = 4'd0;
-    reg [4:0] fby = 5'd0;  reg [3:0] suby = 4'd0;
+    reg [5:0] fby = 6'd0;  reg [3:0] suby = 4'd0;
     assign fb_addr = {fby, fbx};
 
     initial begin red = 0; green = 0; blue = 0; hsync = 1'b1; vsync = 1'b1; end
@@ -32,14 +33,14 @@ module vga_out (
         endcase
     endfunction
 
-    wire in_fb  = (h < 10'd640) && (v >= 10'd120) && (v < 10'd360);
+    wire in_fb  = (h < 10'd640) && (v >= 10'd6) && (v < 10'd474);
     wire border = (h < 10'd640) && (v < 10'd480) && !in_fb &&
-                  ((v == 10'd118) || (v == 10'd361));            // thin frame lines above/below
+                  ((v == 10'd4) || (v == 10'd475));              // thin frame lines above/below
     wire [11:0] rgb = in_fb ? palette(fb_q) : (border ? 12'h333 : 12'h000);
 
     always @(posedge clk) begin
         if (rst) begin
-            div <= 2'd0; h <= 10'd0; v <= 10'd0; fbx <= 6'd0; subx <= 4'd0; fby <= 5'd0; suby <= 4'd0;
+            div <= 2'd0; h <= 10'd0; v <= 10'd0; fbx <= 6'd0; subx <= 4'd0; fby <= 6'd0; suby <= 4'd0;
         end else begin
             div <= div + 2'd1;
             if (pe) begin
@@ -51,9 +52,9 @@ module vga_out (
                 if (h == 10'd799) begin
                     h <= 10'd0; fbx <= 6'd0; subx <= 4'd0;
                     if (v == 10'd524) v <= 10'd0; else v <= v + 10'd1;
-                    if (v == 10'd119) begin fby <= 5'd0; suby <= 4'd0; end
-                    else if (v >= 10'd120 && v < 10'd359) begin
-                        if (suby == 4'd9) begin suby <= 4'd0; fby <= fby + 5'd1; end
+                    if (v == 10'd5) begin fby <= 6'd0; suby <= 4'd0; end
+                    else if (v >= 10'd6 && v < 10'd473) begin
+                        if (suby == 4'd8) begin suby <= 4'd0; fby <= fby + 6'd1; end
                         else suby <= suby + 4'd1;
                     end
                 end else begin

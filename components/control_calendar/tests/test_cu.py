@@ -178,7 +178,7 @@ def test_bad_register_and_bad_address(rig):
     rig.load([("0x64", "0x00")])
     rig.step()
     assert rig.kinds("error")[-1]["code"] == "BAD_REGISTER"
-    rig.load([("0x20", "0x40")])
+    rig.load([("0x20", "0x2F")])     # LD R0,0x2F: unmapped
     rig.m.state = "idle"
     rig.step()
     assert rig.kinds("error")[-1]["code"] == "BAD_ADDRESS"

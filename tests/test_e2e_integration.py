@@ -124,7 +124,7 @@ def oos8_stack():
     )
     out_thread.start()
 
-    # 6. GPU_SHEETS (emulator + in-memory sheet): VRAM 0x80..0xFF
+    # 6. GPU_SHEETS (emulator + in-memory sheet): VRAM 0x30..0xFF
     gpu_service = GpuService(MemorySheet(), GpuEmulator(), poll_s=0.01, log=lambda *_: None)
     gpu_service.start()
     gpu_http = ThreadingHTTPServer(("127.0.0.1", 0), make_gpu_handler(gpu_service))
@@ -328,6 +328,7 @@ def test_e2e_snake_eats_over_real_http(oos8_stack):
     (the score) and the GPU's tile map. The Twitch latch is a keypress (each IN takes one byte),
     so one heading is pushed per move: four moves right, the fourth onto the food at 0xA9."""
     from control_calendar.programs import load_words
+    from control_calendar.isa import VRAM_BASE
     from tools import snake_seed
 
     cu_url, in_url, gpu_url = oos8_stack["cu"], oos8_stack["input"], oos8_stack["gpu"]
@@ -345,7 +346,7 @@ def test_e2e_snake_eats_over_real_http(oos8_stack):
         return httpx.get(f"{gpu_url}/api/state", timeout=5.0).json()["tiles"]
 
     for _ in range(300):
-        if tiles()[0xC7 - 0x80] == 3:                     # the next food, from disk sector 1
+        if tiles()[0xC7 - VRAM_BASE] == 3:                 # the next food, from disk sector 1
             break
         assert httpx.post(f"{cu_url}/control", json={"action": "step"}, timeout=5.0).status_code == 200
         assert cu_machine.wait_idle(timeout_s=30.0)
@@ -354,4 +355,4 @@ def test_e2e_snake_eats_over_real_http(oos8_stack):
     assert st["ram"][0x08] == "0xA9" and st["ram"][0x09] == "0xA6"   # 4 long: it grew
     assert st["ram"][0x0B] == "0x01" and st["outputs"] == ["0x01"]
     t = tiles()
-    assert [t[a - 0x80] for a in (0xA6, 0xA7, 0xA8, 0xA9, 0xC7)] == [0x01, 0x01, 0x01, 0x02, 0x03]
+    assert [t[a - VRAM_BASE] for a in (0xA6, 0xA7, 0xA8, 0xA9, 0xC7)] == [0x01, 0x01, 0x01, 0x02, 0x03]

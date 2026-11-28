@@ -87,19 +87,22 @@ def run_hardware(frames: list[bytes], expected_bytes: int, workdir: Path,
 def script() -> list[tuple[str, list[int]]]:
     """Every command, including text wrap, scrolling, single buffering and an unknown op."""
     # tile map: walls round the edge, an empty playfield, a snake, food, a bad byte, clipping
-    tiles = [("TFILL", [0x80, 16, 8, 0x04]), ("TFILL", [0x91, 14, 6, 0x00]),
-             ("TILE", [0xA3, 0x01]), ("TILE", [0xA4, 0x01]), ("TILE", [0xA5, 0x02]),
-             ("TILE", [0xA8, 0x03]), ("TILE", [0xB2, 0x10]), ("TILE", [0xC2, 0xF0]),
+    tiles = [("TFILL", [0x30, 16, 13, 0x04]), ("TFILL", [0x41, 14, 11, 0x00]),
+             ("TILE", [0x93, 0x01]), ("TILE", [0x94, 0x01]), ("TILE", [0x95, 0x02]),
+             ("TILE", [0x99, 0x03]), ("TILE", [0xB2, 0x10]), ("TILE", [0xC2, 0xF0]),
              ("TILE", [0xC3, 0xFF]), ("TILE", [0xD7, 0x77]), ("TFILL", [0xEE, 5, 5, 0x03]),
-             ("TFILL", [0x9A, 0, 3, 0x04])]                               # zero width: nothing
+             ("TFILL", [0x9A, 0, 3, 0x04]),                               # zero width: nothing
+             ("TILE", [0xFF, 0x02]), ("TILE", [0x30, 0x03])]              # last tile (y 48..51), first
     cmds = [("CLEAR", [1])] + tiles + [("PUTC", [ord("H")]), ("PUTC", [ord("i")]), ("PUTC", [10]),
             ("PUTN", [42]), ("COLOR", [10]), ("PUTC", [ord(" ")]), ("PUTN", [7]),
-            ("LINE", [0, 23, 63, 12, 12]), ("LINE", [60, 0, 50, 20, 13]),
-            ("RECT", [40, 2, 10, 5, 4]), ("CHAR", [52, 9, ord("Z"), 15]), ("PIXEL", [63, 0, 11])]
+            ("LINE", [0, 51, 63, 12, 12]), ("LINE", [60, 0, 50, 40, 13]),
+            ("RECT", [40, 2, 10, 5, 4]), ("CHAR", [52, 40, ord("Z"), 15]), ("PIXEL", [63, 0, 11]),
+            ("PIXEL", [63, 51, 9]), ("PIXEL", [0, 32, 10])]                # rows >= 32: 12-bit addresses
     cmds += [("PUTC", [ord(c)]) for c in "OUT OF SYNC!"]          # wraps after 10 columns
-    cmds += [("PUTC", [10]), ("PUTC", [ord("8")]), ("FLIP", [])]  # third line -> scroll
-    cmds += [("SETMODE", [0]), ("PIXEL", [0, 0, 14]), ("RECT", [30, 20, 70, 9, 5])]  # clipped
-    cmds += [("TILE", [0xFF, 0x03]), ("TFILL", [0x80, 3, 1, 0x02])]   # single-buffered tiles
+    cmds += [("PUTC", [ord(c)]) for c in "\n8\nA\nB\nC\nD"]       # seventh line -> scroll
+    cmds += [("FLIP", [])]
+    cmds += [("SETMODE", [0]), ("PIXEL", [0, 0, 14]), ("RECT", [30, 45, 70, 9, 5])]  # clipped
+    cmds += [("TILE", [0xFF, 0x03]), ("TFILL", [0x30, 3, 1, 0x02])]   # single-buffered tiles
     return cmds
 
 
@@ -121,10 +124,10 @@ def emulate(cmds) -> list[list[int]]:
 def test_verilog_gpu_matches_emulator(tmp_path):
     cmds = script()
     frames = [frame(op, args) for op, args in cmds]
-    frames += [frame(0x55), frame("TILE", [0x10, 0x04]), frame("TFILL", [0x7F, 2, 2, 0x04])]
-    frames += [frame("TDUMP"), frame("DUMP")]   # 0x55: unknown op; 0x10, 0x7F: not tile addresses
+    frames += [frame(0x55), frame("TILE", [0x10, 0x04]), frame("TFILL", [0x2F, 2, 2, 0x04])]
+    frames += [frame("TDUMP"), frame("DUMP")]   # 0x55: unknown op; 0x10, 0x2F: not tile addresses
     n_acks = 3 * (len(cmds) + 3)
-    got = run_hardware(frames, n_acks + NTILES + WIDTH * HEIGHT // 2, tmp_path)
+    got = run_hardware(frames, n_acks + NTILES + WIDTH * HEIGHT // 2, tmp_path, max_cycles=4_000_000)
 
     acks, tdump, dump = got[:n_acks], got[n_acks:n_acks + NTILES], got[n_acks + NTILES:]
     want_acks = []
@@ -151,7 +154,8 @@ def test_real_baud_rate(tmp_path):
     """Same check at the board's real 115200 baud (868 clocks per bit)."""
     cmds = [("PUTC", [ord("A")]), ("PUTN", [99]), ("FLIP", [])]
     frames = [frame(op, a) for op, a in cmds] + [frame("DUMP")]
-    got = run_hardware(frames, 3 * len(cmds) + 768, tmp_path, max_cycles=20_000_000, clks_per_bit=868)
+    got = run_hardware(frames, 3 * len(cmds) + WIDTH * HEIGHT // 2, tmp_path, max_cycles=30_000_000,
+                       clks_per_bit=868)
     assert got[:9] == [0x5A, 0x06, 0, 0x5A, 0x07, 0, 0x5A, 0x0A, 0]
     px = [n for b in got[9:] for n in (b >> 4, b & 15)]
     ref = emulate(cmds)
@@ -161,7 +165,7 @@ def test_real_baud_rate(tmp_path):
 @needs_tools
 def test_vga_timing_and_picture(tmp_path):
     """640x480@60: 3200-clock lines (800 px), 96-px hsync, 2-line vsync, 525 lines;
-    the framebuffer (here all red) fills the 640x240 window, with grey lines above and below."""
+    the framebuffer (here all red) fills the 640x468 window, with grey lines above and below."""
     frames = [frame("CLEAR", [4]), frame("FLIP")]
     out = run_hardware(frames, 0, tmp_path, main="vga_main.cpp", with_video=1)
     nums = next(line for line in out.splitlines() if line.startswith("h_period")).split()
@@ -169,7 +173,7 @@ def test_vga_timing_and_picture(tmp_path):
     assert vals["h_period"] == 3200 and vals["h_width"] == 384
     assert vals["v_width"] == 2 * 3200 and vals["lines"] in (1049, 1050, 1051)
     colours = {line.split()[1]: int(line.split()[2]) for line in out.splitlines() if line.startswith("colour")}
-    assert colours["A00"] == 2 * 640 * 240                        # red framebuffer window
+    assert colours["A00"] == 2 * 640 * 468                        # red framebuffer window
     assert colours["333"] == 2 * 2 * 640                          # frame lines above and below
     assert set(colours) == {"A00", "333", "000"}
 

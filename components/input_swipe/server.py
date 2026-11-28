@@ -6,7 +6,7 @@ that repeat or reverse the heading are dropped (reversing into the neck would en
 at most `max_queue` turns wait, so old swipes are never replayed. POST /reset re-arms it for a
 new game (heading RIGHT, queue empty).
 
-Joystick LED: a queued turn lights the board's top-left corner tile (0x80, always wall, never
+Joystick LED: a queued turn lights the board's top-left corner tile (0x30, always wall, never
 reachable) in that heading's colour at once, through the GPU; it goes back to wall when the CPU
 has taken the turn. The audience sees the input land seconds before the snake turns.
 
@@ -59,7 +59,7 @@ else:
     )
 
 DEFAULT_PORT = 8005
-LED_TILE, LED_OFF = "0x80", "0x04"   # the top-left wall tile; off = wall
+LED_TILE, LED_OFF = "0x30", "0x04"   # the top-left wall tile (the tile map starts at 0x30); off = wall
 
 
 class GpuLed:

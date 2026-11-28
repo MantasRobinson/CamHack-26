@@ -1,12 +1,12 @@
-// OoS-8 GPU core: executes one command at a time into 64x24, 4-bit-per-pixel framebuffers.
+// OoS-8 GPU core: executes one command at a time into 64x52, 4-bit-per-pixel framebuffers.
 //
 // Same command set and behaviour as GpuEmulator (components/gpu_sheets/src/gpu_sheets/gpu.py):
 //   0x00 NOP | 0x01 CLEAR c | 0x02 PIXEL x y c | 0x03 LINE x0 y0 x1 y1 c | 0x04 RECT x y w h c
 //   0x05 CHAR x y code c | 0x06 PUTC code | 0x07 PUTN v | 0x08 COLOR c | 0x09 CURSOR x y
-//   0x0A FLIP | 0x0B TILE addr v | 0x0C TFILL addr w h v | 0x0D TDUMP (128 bytes, no ack)
-//   0x0E SETMODE m (1 = double buffered) | 0x0F DUMP (768 bytes, no ack)
+//   0x0A FLIP | 0x0B TILE addr v | 0x0C TFILL addr w h v | 0x0D TDUMP (208 bytes, no ack)
+//   0x0E SETMODE m (1 = double buffered) | 0x0F DUMP (1664 bytes, no ack)
 // Every other command is acknowledged with 0x5A, opcode, status
-// (0 ok, 1 unknown op, 2 bad checksum, 3 tile address not in 0x80..0xFF).
+// (0 ok, 1 unknown op, 2 bad checksum, 3 tile address not in 0x30..0xFF).
 //
 // Memories (block RAM):
 //   back   drawn into when double buffered
@@ -14,9 +14,10 @@
 //   disp   a mirror of front with its own read port for the VGA scan-out
 // Copy loops (FLIP, scroll, DUMP) take 3 cycles per pixel: set address, wait, use data.
 //
-// Tile map (distributed RAM): 128 bytes at CPU addresses 0x80..0xFF, 16 x 8 tiles of 4x3 pixels.
-// Address bits [6:4] = row, [3:0] = column. TILE/TFILL store the byte and paint the tile with
-// the colour from tiles.mem (via the RECT engine), into the same target as other drawing.
+// Tile map (distributed RAM): 208 bytes at CPU addresses 0x30..0xFF, 16 x 13 tiles of 4x4 pixels.
+// Tile index = address - 0x30: bits [7:4] = row 0..12, [3:0] = column. TILE/TFILL store the byte
+// and paint the tile with the colour from tiles.mem (via the RECT engine), into the same target
+// as other drawing. Pixel addresses are 12 bits: y*64 + x, y < 52.
 
 module gpu_core (
     input  wire        clk,
@@ -28,7 +29,7 @@ module gpu_core (
     output reg         tx_start,
     output reg  [7:0]  tx_data,
     input  wire        tx_busy,
-    input  wire [10:0] vga_addr,
+    input  wire [11:0] vga_addr,
     output reg  [3:0]  vga_q,
     output reg  [15:0] frames,
     output reg  [15:0] cmds,
@@ -36,7 +37,7 @@ module gpu_core (
     output reg         dbl,             // 1 = double buffered (SYNC), 0 = single (ASYNC)
     output reg         err
 );
-    localparam W = 64, H = 24, NPIX = 1536;
+    localparam W = 64, H = 52, NPIX = 3328, NTILES = 208;
 
     // ---- framebuffers ---------------------------------------------------------------
     reg [3:0] back_mem  [0:NPIX-1];
@@ -48,9 +49,9 @@ module gpu_core (
     end
 
     reg        wr_en = 1'b0, wr_front = 1'b0;
-    reg [10:0] wr_addr = 11'd0;
+    reg [11:0] wr_addr = 12'd0;
     reg [3:0]  wr_data = 4'd0;
-    reg [10:0] rd_addr = 11'd0;
+    reg [11:0] rd_addr = 12'd0;
     reg [3:0]  rd_back_q = 4'd0, rd_front_q = 4'd0;
 
     always @(posedge clk) begin
@@ -74,9 +75,9 @@ module gpu_core (
         $readmemh("tiles.mem", tile_rom);
     end
 
-    // ---- tile map: 16 x 8 tile bytes ---------------------------------------------------
-    reg [7:0] tile_mem [0:127];
-    initial for (k = 0; k < 128; k = k + 1) tile_mem[k] = 8'd0;
+    // ---- tile map: 16 x 13 tile bytes --------------------------------------------------
+    reg [7:0] tile_mem [0:NTILES-1];
+    initial for (k = 0; k < NTILES; k = k + 1) tile_mem[k] = 8'd0;
 
     // ---- state ------------------------------------------------------------------------
     localparam S_IDLE = 6'd0, S_DISPATCH = 6'd1, S_CLEAR = 6'd2, S_RECT = 6'd3, S_CHAR = 6'd4,
@@ -97,7 +98,7 @@ module gpu_core (
     reg        bad = 1'b0;
     reg [3:0]  fg = 4'd14;
     reg [7:0]  cx = 8'd0, cy = 8'd0;
-    reg [10:0] i = 11'd0;
+    reg [11:0] i = 12'd0;
     reg [3:0]  hold = 4'd0;
     reg [7:0]  ack_status = 8'd0, tx_byte = 8'd0, pc_code = 8'd0;
     reg [1:0]  ack_n = 2'd0, pn_idx = 2'd0;
@@ -114,7 +115,7 @@ module gpu_core (
     // line (Bresenham)
     reg signed [12:0] lx = 0, ly = 0, lx1 = 0, ly1 = 0, ldx = 0, ldy = 0, lsx = 0, lsy = 0, lerr = 0;
     reg [3:0]  lc = 4'd0;
-    // tile fill: current tile (tc, tr), first column, exclusive ends (clipped to 16 x 8), byte
+    // tile fill: current tile (tc, tr), first column, exclusive ends (clipped to 16 x 13), byte
     reg [4:0]  tc = 5'd0, tf_cend = 5'd0;
     reg [3:0]  tr = 4'd0, tf_rend = 4'd0, tf_c0 = 4'd0;
     reg [7:0]  tf_val = 8'd0;
@@ -132,19 +133,21 @@ module gpu_core (
     wire signed [12:0] ady = (sd > sb) ? (sd - sb) : (sb - sd);
     wire [7:0] pn_digit = (pn_idx == 2'd0) ? pn_digits[23:16] :
                           (pn_idx == 2'd1) ? pn_digits[15:8] : pn_digits[7:0];
-    // tile -> pixel position: x = col * 4, y = row * 3
-    wire [10:0] tile_ax = {5'd0, a[3:0], 2'b00};                        // TILE's own tile
-    wire [10:0] tile_ay = {7'd0, a[6:4], 1'b0} + {8'd0, a[6:4]};
+    // tile -> pixel position: index = addr - 0x30, x = col * 4, y = row * 4
+    wire        tile_ok = (a >= 8'h30);                                 // in the tile map
+    wire [7:0]  tidx    = a - 8'h30;                                    // row = [7:4], col = [3:0]
+    wire [10:0] tile_ax = {5'd0, tidx[3:0], 2'b00};                     // TILE's own tile
+    wire [10:0] tile_ay = {5'd0, tidx[7:4], 2'b00};
     wire [10:0] tf_x    = {5'd0, tc[3:0], 2'b00};                       // TFILL's current tile
-    wire [10:0] tf_y    = {7'd0, tr[2:0], 1'b0} + {8'd0, tr[2:0]};
-    wire [8:0]  tf_ce   = {5'd0, a[3:0]} + {1'b0, b};                   // TFILL ends before clipping
-    wire [8:0]  tf_re   = {6'd0, a[6:4]} + {1'b0, c};
+    wire [10:0] tf_y    = {5'd0, tr[3:0], 2'b00};
+    wire [8:0]  tf_ce   = {5'd0, tidx[3:0]} + {1'b0, b};                // TFILL ends before clipping
+    wire [8:0]  tf_re   = {5'd0, tidx[7:4]} + {1'b0, c};
 
     task plot(input signed [12:0] px, input signed [12:0] py, input [3:0] pc);
         begin
             if (px >= 0 && px < W && py >= 0 && py < H) begin
                 wr_en    <= 1'b1;
-                wr_addr  <= {py[4:0], px[5:0]};          // y*64 + x
+                wr_addr  <= {py[5:0], px[5:0]};          // y*64 + x
                 wr_data  <= pc;
                 wr_front <= ~dbl;
             end
@@ -190,7 +193,7 @@ module gpu_core (
                     ack_status <= 8'd2; err <= 1'b1; st <= S_ACK;
                 end else case (op)
                     8'h00: st <= S_ACK;                                           // NOP
-                    8'h01: begin i <= 11'd0; cx <= 8'd0; cy <= 8'd0; st <= S_CLEAR; end
+                    8'h01: begin i <= 12'd0; cx <= 8'd0; cy <= 8'd0; st <= S_CLEAR; end
                     8'h02: begin plot(sa, sb, c[3:0]); st <= S_ACK; end            // PIXEL
                     8'h03: begin                                                  // LINE
                         lx <= sa; ly <= sb; lx1 <= sc; ly1 <= sd; lc <= e[3:0];
@@ -206,22 +209,22 @@ module gpu_core (
                     8'h07: begin pn_digits <= dec_rom[a]; pn_idx <= 2'd0; st <= S_PUTN_NEXT; end
                     8'h08: begin fg <= a[3:0]; st <= S_ACK; end                  // COLOR
                     8'h09: begin cx <= a; cy <= b; st <= S_ACK; end              // CURSOR
-                    8'h0A: begin i <= 11'd0; st <= S_FLIP_RD; end                // FLIP
-                    8'h0B: if (!a[7]) begin ack_status <= 8'd3; err <= 1'b1; st <= S_ACK; end
+                    8'h0A: begin i <= 12'd0; st <= S_FLIP_RD; end                // FLIP
+                    8'h0B: if (!tile_ok) begin ack_status <= 8'd3; err <= 1'b1; st <= S_ACK; end
                            else begin                                            // TILE
-                               tile_mem[a[6:0]] <= b;
-                               start_rect(tile_ax, tile_ay, 10'd4, 10'd3, tile_rom[b], S_ACK);
+                               tile_mem[tidx] <= b;
+                               start_rect(tile_ax, tile_ay, 10'd4, 10'd4, tile_rom[b], S_ACK);
                            end
-                    8'h0C: if (!a[7]) begin ack_status <= 8'd3; err <= 1'b1; st <= S_ACK; end
+                    8'h0C: if (!tile_ok) begin ack_status <= 8'd3; err <= 1'b1; st <= S_ACK; end
                            else begin                                            // TFILL
-                               tc <= {1'b0, a[3:0]}; tr <= {1'b0, a[6:4]}; tf_c0 <= a[3:0];
+                               tc <= {1'b0, tidx[3:0]}; tr <= tidx[7:4]; tf_c0 <= tidx[3:0];
                                tf_cend <= (tf_ce > 9'd16) ? 5'd16 : tf_ce[4:0];
-                               tf_rend <= (tf_re > 9'd8)  ? 4'd8  : tf_re[3:0];
+                               tf_rend <= (tf_re > 9'd13) ? 4'd13 : tf_re[3:0];
                                tf_val <= d; st <= S_TFILL;
                            end
-                    8'h0D: begin i <= 11'd0; st <= S_TDUMP_A; end                // TDUMP
+                    8'h0D: begin i <= 12'd0; st <= S_TDUMP_A; end                // TDUMP
                     8'h0E: begin dbl <= a[0]; st <= S_ACK; end                   // SETMODE
-                    8'h0F: begin i <= 11'd0; st <= S_DUMP_A; end                 // DUMP
+                    8'h0F: begin i <= 12'd0; st <= S_DUMP_A; end                 // DUMP
                     default: begin ack_status <= 8'd1; err <= 1'b1; st <= S_ACK; end
                 endcase
             end
@@ -230,7 +233,7 @@ module gpu_core (
             S_CLEAR: begin
                 wr_en <= 1'b1; wr_addr <= i; wr_data <= a[3:0]; wr_front <= ~dbl;
                 if (i == NPIX - 1) st <= S_ACK;
-                i <= i + 11'd1;
+                i <= i + 12'd1;
             end
 
             // ---- RECT: one pixel per cycle, row by row -------------------------------
@@ -264,7 +267,7 @@ module gpu_core (
                 end
             end
 
-            // ---- PUTC: terminal-style character (10 columns x 3 rows, wrap, scroll) ----
+            // ---- PUTC: terminal-style character (10 columns x 6 rows, wrap, scroll) ----
             S_PUTC: begin
                 if (pc_code == 8'd10) begin
                     cx <= 8'd0; cy <= cy + 8'd8; st <= S_PUTC_POST;
@@ -274,31 +277,31 @@ module gpu_core (
                 end
             end
             S_PUTC_CHK: begin
-                if (cy > 8'd17) begin scroll_ret <= S_PUTC_ERASE; i <= 11'd0; st <= S_SCROLL_RD; end
+                if (cy > 8'd45) begin scroll_ret <= S_PUTC_ERASE; i <= 12'd0; st <= S_SCROLL_RD; end
                 else st <= S_PUTC_ERASE;
             end
             S_PUTC_ERASE: start_rect({3'd0, cx}, {3'd0, cy}, 10'd6, 10'd8, 4'd0, S_PUTC_DRAW);
             S_PUTC_DRAW:  start_char({3'd0, cx}, {3'd0, cy}, pc_code, fg, S_PUTC_ADV);
             S_PUTC_ADV:   begin cx <= cx + 8'd6; st <= S_PUTC_POST; end
             S_PUTC_POST: begin
-                if (cy > 8'd17) begin scroll_ret <= putc_ret; i <= 11'd0; st <= S_SCROLL_RD; end
+                if (cy > 8'd45) begin scroll_ret <= putc_ret; i <= 12'd0; st <= S_SCROLL_RD; end
                 else st <= putc_ret;
             end
 
             // ---- scroll the drawing target up 8 rows --------------------------------
-            S_SCROLL_RD:   begin rd_addr <= i + 11'd512; st <= S_SCROLL_WAIT; end
+            S_SCROLL_RD:   begin rd_addr <= i + 12'd512; st <= S_SCROLL_WAIT; end
             S_SCROLL_WAIT: st <= S_SCROLL_WR;
             S_SCROLL_WR: begin
                 wr_en <= 1'b1; wr_addr <= i; wr_front <= ~dbl;
                 wr_data <= dbl ? rd_back_q : rd_front_q;
-                if (i == 11'd1023) st <= S_SCROLL_ZERO;
+                if (i == NPIX - 513) st <= S_SCROLL_ZERO;
                 else st <= S_SCROLL_RD;
-                i <= i + 11'd1;
+                i <= i + 12'd1;
             end
             S_SCROLL_ZERO: begin
                 wr_en <= 1'b1; wr_addr <= i; wr_data <= 4'd0; wr_front <= ~dbl;
                 if (i == NPIX - 1) begin cy <= cy - 8'd8; st <= scroll_ret; end
-                i <= i + 11'd1;
+                i <= i + 12'd1;
             end
 
             // ---- FLIP: copy back -> front (and the VGA mirror) -----------------------
@@ -308,7 +311,7 @@ module gpu_core (
                 wr_en <= 1'b1; wr_addr <= i; wr_data <= rd_back_q; wr_front <= 1'b1;
                 if (i == NPIX - 1) begin frames <= frames + 16'd1; st <= S_ACK; end
                 else st <= S_FLIP_RD;
-                i <= i + 11'd1;
+                i <= i + 12'd1;
             end
 
             // ---- PUTN: the byte's decimal digits through PUTC -------------------------
@@ -320,12 +323,12 @@ module gpu_core (
 
             // ---- DUMP: front buffer, two pixels per byte, high nibble first ------------
             S_DUMP_A: begin rd_addr <= i; st <= S_DUMP_B; end
-            S_DUMP_B: begin rd_addr <= i + 11'd1; st <= S_DUMP_C; end
+            S_DUMP_B: begin rd_addr <= i + 12'd1; st <= S_DUMP_C; end
             S_DUMP_C: begin hold <= rd_front_q; st <= S_DUMP_D; end
             S_DUMP_D: begin tx_byte <= {hold, rd_front_q}; tx_ret <= S_DUMP_E; st <= S_TX_REQ; end
             S_DUMP_E: begin
                 if (i == NPIX - 2) st <= S_IDLE;          // no ack after a dump
-                else begin i <= i + 11'd2; st <= S_DUMP_A; end
+                else begin i <= i + 12'd2; st <= S_DUMP_A; end
             end
 
             // ---- TFILL: row by row, each tile stored then painted by the RECT engine ---
@@ -333,17 +336,17 @@ module gpu_core (
                 if (tr >= tf_rend) st <= S_ACK;
                 else if (tc >= tf_cend) begin tc <= {1'b0, tf_c0}; tr <= tr + 4'd1; end
                 else begin
-                    tile_mem[{tr[2:0], tc[3:0]}] <= tf_val;
-                    start_rect(tf_x, tf_y, 10'd4, 10'd3, tile_rom[tf_val], S_TFILL_STEP);
+                    tile_mem[{tr[3:0], tc[3:0]}] <= tf_val;
+                    start_rect(tf_x, tf_y, 10'd4, 10'd4, tile_rom[tf_val], S_TFILL_STEP);
                 end
             end
             S_TFILL_STEP: begin tc <= tc + 5'd1; st <= S_TFILL; end
 
-            // ---- TDUMP: the 128 tile bytes in address order --------------------------
-            S_TDUMP_A: begin tx_byte <= tile_mem[i[6:0]]; tx_ret <= S_TDUMP_B; st <= S_TX_REQ; end
+            // ---- TDUMP: the 208 tile bytes in address order --------------------------
+            S_TDUMP_A: begin tx_byte <= tile_mem[i[7:0]]; tx_ret <= S_TDUMP_B; st <= S_TX_REQ; end
             S_TDUMP_B: begin
-                if (i == 11'd127) st <= S_IDLE;          // no ack after a tile dump
-                else begin i <= i + 11'd1; st <= S_TDUMP_A; end
+                if (i == NTILES - 1) st <= S_IDLE;       // no ack after a tile dump
+                else begin i <= i + 12'd1; st <= S_TDUMP_A; end
             end
 
             // ---- acknowledgement: 0x5A, opcode, status -------------------------------

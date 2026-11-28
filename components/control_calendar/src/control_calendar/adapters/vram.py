@@ -1,4 +1,4 @@
-"""VRAM adapter (gpu_sheets tile map, MMIO 0x80..0xFF). Interface: read(addr, sync_mode, cycle_id),
+"""VRAM adapter (gpu_sheets tile map, MMIO 0x30..0xFF). Interface: read(addr, sync_mode, cycle_id),
 write(addr, value, sync_mode, cycle_id) -> detail str.
 
 A write is the GPU's TILE command. When the GPU is double buffered (its SYNC mode) the tile only

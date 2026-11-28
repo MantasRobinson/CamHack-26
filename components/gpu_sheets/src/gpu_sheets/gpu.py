@@ -5,15 +5,15 @@ UART (protocol in docs/interfaces/gpu_sheets.md).
 Rendering is the GPU's job (it is the hardware), so the emulator may do arithmetic:
 it plays the part of the silicon, not the glue.
 
-Framebuffer: 64 x 24 pixels, 16-colour CGA palette. Text: 5x7 glyphs on a 6x8 grid,
-so 10 columns x 3 rows, with a terminal-style cursor (PUTC) and scrolling.
+Framebuffer: 64 x 52 pixels, 16-colour CGA palette. Text: 5x7 glyphs on a 6x8 grid,
+so 10 columns x 6 rows, with a terminal-style cursor (PUTC) and scrolling.
 Double buffering: in SYNC mode drawing goes to the back buffer and FLIP presents it;
 in ASYNC mode drawing goes straight to the visible buffer, so a half-drawn frame can be
 seen (tearing).
 
-Tile map: 128 tile bytes at CPU addresses 0x80..0xFF, 16 columns x 8 rows of 4x3-pixel
-tiles covering the whole screen. Address 0x80 + row*16 + col: high nibble 8..F = row 0..7,
-low nibble = column. TILE/TFILL store the byte in tile memory and paint the tile's colour
+Tile map: 208 tile bytes at CPU addresses 0x30..0xFF, 16 columns x 13 rows of square 4x4-pixel
+tiles covering the whole screen. Address 0x30 + row*16 + col: high nibble 3..F = row 0..12,
+low nibble = column (so one tile right is +0x01, one tile down is +0x10). TILE/TFILL store the byte in tile memory and paint the tile's colour
 (TILE_COLOURS) into the drawing target, so it follows the same buffering as other drawing.
 Tile memory is memory, not picture: CLEAR and text scrolling don't change it.
 """
@@ -24,7 +24,7 @@ import threading
 
 from .font import DECIMAL, GLYPH_H, GLYPH_W, ROM
 
-WIDTH, HEIGHT = 64, 24
+WIDTH, HEIGHT = 64, 52
 CELL_W, CELL_H = GLYPH_W + 1, GLYPH_H + 1
 PALETTE = [  # CGA: index -> (r, g, b)
     (0, 0, 0), (0, 0, 170), (0, 170, 0), (0, 170, 170), (170, 0, 0), (170, 0, 170),
@@ -40,7 +40,7 @@ OPS = {  # name -> (opcode, number of arguments)
 TILE_OPS = ("TILE", "TFILL")
 DEFAULT_FG = 14  # yellow
 
-TILE_BASE, TILE_COLS, TILE_ROWS, TILE_W, TILE_H = 0x80, 16, 8, 4, 3
+TILE_BASE, TILE_COLS, TILE_ROWS, TILE_W, TILE_H = 0x30, 16, 13, 4, 4
 NTILES = TILE_COLS * TILE_ROWS
 # tile byte -> palette colour. Snake: empty, body (by the heading it left in: right, left,
 # down, up), head, food, wall. Anything else is magenta so a bad byte is visible.
@@ -185,12 +185,12 @@ class GpuEmulator:
 
     def _tile(self, addr, value):
         if not TILE_BASE <= addr < TILE_BASE + NTILES:
-            raise GpuError(f"BAD_ADDRESS: tile address {addr:#04x} is not in 0x80..0xFF")
+            raise GpuError(f"BAD_ADDRESS: tile address {addr:#04x} is not in {TILE_BASE:#04x}..0xFF")
         self._set_tile((addr - TILE_BASE) // TILE_COLS, (addr - TILE_BASE) % TILE_COLS, value)
 
     def _tfill(self, addr, w, h, value):  # w x h tiles from addr, clipped at the map's edges
         if not TILE_BASE <= addr < TILE_BASE + NTILES:
-            raise GpuError(f"BAD_ADDRESS: tile address {addr:#04x} is not in 0x80..0xFF")
+            raise GpuError(f"BAD_ADDRESS: tile address {addr:#04x} is not in {TILE_BASE:#04x}..0xFF")
         r0, c0 = (addr - TILE_BASE) // TILE_COLS, (addr - TILE_BASE) % TILE_COLS
         for row in range(r0, min(r0 + h, TILE_ROWS)):
             for col in range(c0, min(c0 + w, TILE_COLS)):
@@ -203,7 +203,7 @@ class FpgaGpu:
     Wire format (see docs/interfaces/gpu_sheets.md): 8-byte frames
     [0xA5, opcode, a, b, c, d, e, checksum] and a 3-byte ack [0x5A, opcode, status].
     Framebuffer readback: opcode 0x0F returns WIDTH*HEIGHT nibbles packed 2 per byte.
-    Tile readback: opcode 0x0D returns the 128 tile bytes. Neither has an ack.
+    Tile readback: opcode 0x0D returns the NTILES (208) tile bytes. Neither has an ack.
     """
     name = "fpga"
 
@@ -261,6 +261,7 @@ class FpgaGpu:
             self.ser.write(bytes([0xA5, 0x0D, 0, 0, 0, 0, 0, 0x0D]))
             raw = self.ser.read(NTILES)
             if len(raw) != NTILES:
-                raise GpuError(f"TDUMP returned {len(raw)} of {NTILES} tile bytes")
+                raise GpuError(f"TDUMP returned {len(raw)} of {NTILES} tile bytes: the board runs an "
+                               f"older bitstream (16 x 8 board?); rebuild and reprogram it (fpga/README.md)")
             self._tiles = list(raw)
             return self._tiles[:]

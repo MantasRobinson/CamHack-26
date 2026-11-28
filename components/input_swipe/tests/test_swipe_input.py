@@ -426,5 +426,5 @@ def test_gpu_led_posts_the_corner_tile_and_flips_when_double_buffered():
     deadline = time.monotonic() + 3
     while gpu.gpu.frames == 0 and time.monotonic() < deadline:
         time.sleep(0.02)
-    assert gpu.read_tile(0x80, sync_mode="SYNC") == 0x10 and gpu.gpu.frames == 1
+    assert gpu.read_tile(0x30, sync_mode="SYNC") == 0x10 and gpu.gpu.frames == 1
     srv.shutdown()

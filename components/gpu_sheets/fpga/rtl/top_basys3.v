@@ -1,6 +1,6 @@
 // Basys 3 top level for the OoS-8 GPU.
 //   USB-UART (115200 8N1) <-> command frames: 0xA5 op a b c d e checksum  ->  ack 0x5A op status
-//   VGA: the presented framebuffer, 64x24 scaled x10
+//   VGA: the presented framebuffer, 64x52 scaled to 640x468
 //   7-segment: frames presented (hex) | LEDs: [7:0] last opcode, 13 error, 14 busy, 15 double buffered
 //   btnC: reset
 
@@ -82,7 +82,7 @@ module top_basys3 #(
 
     wire        tx_start, tx_busy;
     wire [7:0]  tx_data;
-    wire [10:0] vga_addr;
+    wire [11:0] vga_addr;
     wire [3:0]  vga_q;
     wire [15:0] frames, cmds;
     wire [7:0]  last_op;
@@ -101,7 +101,7 @@ module top_basys3 #(
                         .red(vgaRed), .green(vgaGreen), .blue(vgaBlue), .hsync(Hsync), .vsync(Vsync));
         seg7_hex u_seg (.clk(clk), .value(frames), .seg(seg), .an(an));
     end else begin : g_novideo
-        assign vga_addr = 11'd0;
+        assign vga_addr = 12'd0;
         assign {vgaRed, vgaGreen, vgaBlue} = 12'h000;
         assign Hsync = 1'b1; assign Vsync = 1'b1;
         assign seg = 7'h7F;  assign an = 4'hF;

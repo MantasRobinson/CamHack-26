@@ -50,10 +50,10 @@ def tail_at(rig: Rig, addr: str) -> None:
 # ---- VRAM routing ---------------------------------------------------------------------------
 
 
-def test_vram_is_mapped_at_0x80_to_0xff():
+def test_vram_is_mapped_at_0x30_to_0xff():
     assert all(isa.MEMORY_MAP[a] == ("vram", "rw") for a in isa.VRAM_ADDRS)
-    assert len(isa.VRAM_ADDRS) == 128 and isa.VRAM_ADDRS[0] == "0x80"
-    assert "0x30" not in isa.MEMORY_MAP and "0x7F" not in isa.MEMORY_MAP
+    assert len(isa.VRAM_ADDRS) == 16 * 13 and isa.VRAM_ADDRS[0] == "0x30"
+    assert "0x24" not in isa.MEMORY_MAP and "0x2F" not in isa.MEMORY_MAP
 
 
 def test_st_ld_ldp_stp_reach_vram(rig):
@@ -70,7 +70,7 @@ def test_st_ld_ldp_stp_reach_vram(rig):
 
 
 def test_unmapped_address_still_faults(rig):
-    rig.load([("0x10", "0x30"), ("0x41", "0x00")])  # LDI R0,0x30; LDP R1,R0
+    rig.load([("0x10", "0x2F"), ("0x41", "0x00")])  # LDI R0,0x2F; LDP R1,R0
     rig.step(2)
     assert rig.m.state == "paused" and rig.kinds("error")[-1]["code"] == "BAD_ADDRESS"
 
@@ -92,7 +92,9 @@ def test_seed_matches_the_program():
     assert [tiles[a] for a in (0xA3, 0xA4, 0xA5)] == [0x01, 0x01, 0x02]   # tail, body, head
     words = load_words("snake")
     assert words[0] == ["0x11", "0xA5"] and words[2] == ["0x11", "0xA3"]   # LDI head / tail
-    assert all(tiles[a] == 0x04 for a in range(0x80, 0x90))               # top wall
+    assert all(tiles[a] == 0x04 for a in range(0x30, 0x40))               # top wall
+    assert all(tiles[a] == 0x04 for a in range(0xF0, 0x100))              # bottom wall (row 12)
+    assert tiles[0x41] == tiles[0xEE] == 0x00                             # playfield corners
     assert tiles[snake_seed.FIRST_FOOD] == 0x03
     assert all(tiles[f] == 0x00 for f in snake_seed.FOOD_LIST)            # disk food on free tiles
 
@@ -127,7 +129,7 @@ def test_food_under_the_snake_is_skipped_and_an_empty_list_wins():
     rig.subs.input.push(RIGHT)
     run_until(rig, lambda: tile(rig, 0xC1) == "0x03")
     assert rig.ram("0x0A") == "0x02" and tile(rig, 0xA7) == RIGHT  # skipped: still body
-    rig.subs.input.push(DOWN)                                 # 0xA9 down to row 4, then left
+    rig.subs.input.push(DOWN)                                 # 0xA9 down two rows, then left
     head_at(rig, "0xC9")
     rig.subs.input.push(LEFT)
     run_until(rig, lambda: False, max_steps=800)              # eat 0xC1; the list ends: won
@@ -147,9 +149,9 @@ def test_turning_stores_the_heading_and_the_tail_follows_the_corner():
 
 
 def test_hitting_a_wall_ends_the_game_with_the_head_on_it():
-    rig = game(UP)                                            # 0xA5 -> 0x95 -> 0x85 is wall
+    rig = game(UP)                                            # 0xA5 up to row 1 (0x45); 0x35 is wall
     run_until(rig, lambda: False)
-    assert rig.m.state == "halted" and rig.ram("0x08") == "0x85" and tile(rig, 0x85) == "0x02"
+    assert rig.m.state == "halted" and rig.ram("0x08") == "0x35" and tile(rig, 0x35) == "0x02"
     assert rig.kinds("halt")
 
 
@@ -169,7 +171,7 @@ def fake_gpu(mode: str, calls: list):
         if req.url.path == "/health":
             return httpx.Response(200, json={"status": "ok", "sync_mode": mode})
         if req.url.path == "/vram/read":
-            if body["addr"] == "0x30":
+            if body["addr"] == "0x2F":
                 return httpx.Response(400, json={"error": {"code": "BAD_ADDRESS", "message": "no"}})
             return httpx.Response(200, json={"data": "0x04", "error": None})
         return httpx.Response(200, json={"error": None, "gpu": {"status": "done"}})
@@ -195,4 +197,4 @@ def test_live_vram_read_and_errors():
     assert v.read("0x95", "ASYNC", 3) == "0x04"
     assert calls[-1][2]["sync_mode"] == "ASYNC" and calls[-1][2]["addr"] == "0x95"
     with pytest.raises(CuError):
-        v.read("0x30")
+        v.read("0x2F")
