@@ -1,6 +1,6 @@
 {
- "name": "snake",
- "source": "snake.asm",
+ "name": "snake_swipe",
+ "source": "snake_swipe.asm",
  "words": [
   [
    "0x10",

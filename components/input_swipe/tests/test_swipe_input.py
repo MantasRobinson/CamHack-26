@@ -258,20 +258,20 @@ def test_sync_read_blocks_until_swipe_arrives():
 
 
 def test_snake_asm_assembles_and_runs_multi_move_sequence():
-    asm_path = PROGRAMS_DIR / "snake.asm"
-    json_path = PROGRAMS_DIR / "snake.json"
+    asm_path = PROGRAMS_DIR / "snake_swipe.asm"
+    json_path = PROGRAMS_DIR / "snake_swipe.json"
     words = assemble(asm_path.read_text(encoding="utf-8"))
 
     assert len(words) <= 24
-    assert "snake" in list_programs()
-    assert load_words("snake") == words
+    assert "snake_swipe" in list_programs()
+    assert load_words("snake_swipe") == words
     doc = json.loads(json_path.read_text(encoding="utf-8"))
-    assert doc == {"name": "snake", "source": "snake.asm", "words": words}
+    assert doc == {"name": "snake_swipe", "source": "snake_swipe.asm", "words": words}
 
     svc = SwipeInputService(CaptureConfig(headless=True))
     rig = Rig()
     rig.subs.input = _SwipeServiceInputAdapter(svc)
-    rig.m.control("load", "snake")
+    rig.m.control("load", "snake_swipe")
 
     for d in ("RIGHT", "DOWN", "LEFT", "UP"):
         svc.enqueue_swipe(d, source="test")
@@ -290,7 +290,7 @@ def test_snake_8x8_toroidal_wrap_via_maps_alu():
     svc = SwipeInputService(CaptureConfig(headless=True))
     rig = Rig()
     rig.subs.input = _SwipeServiceInputAdapter(svc)
-    rig.m.control("load", "snake")
+    rig.m.control("load", "snake_swipe")
 
     # 4x UP from (3,3)=0x1B -> 0x13, 0x0B, 0x03, then wrap to 0x3B (7,3); then DOWN -> 0x03
     for d in ("UP", "UP", "UP", "UP", "DOWN"):

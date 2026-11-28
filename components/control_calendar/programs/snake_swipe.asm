@@ -1,4 +1,4 @@
-; OOS-8 ISA v1 2D Snake (8x8 wrap-around grid, pos = (y << 3) | x, 0x00..0x3F)
+; OOS-8 ISA v1 2D Snake (swipe-controlled variant, program name snake_swipe) (8x8 wrap-around grid, pos = (y << 3) | x, 0x00..0x3F)
 ; Direction delta bytes from SWIPE_INPUT (Tinder L/R + Instagram Reels U/D):
 ;   RIGHT = 0x01 (+1)
 ;   LEFT  = 0xFF (-1 mod 256)

@@ -10,7 +10,7 @@ Place a split-screen browser side by side:
   - Drag Up (`dy < 0`, next reel) → `UP` (`0xF8`)
   - Drag Down (`dy > 0`, previous reel) → `DOWN` (`0x08`)
 
-> **Out-of-Sync Purity:** `input_swipe` contains zero game or coordinate arithmetic. It only classifies mouse-drag geometry and maps directions via static tables to 8-bit delta bytes. All coordinate addition and 8×8 grid wrap-around run inside `snake.asm` on `alu_maps`.
+> **Out-of-Sync Purity:** `input_swipe` contains zero game or coordinate arithmetic. It only classifies mouse-drag geometry and maps directions via static tables to 8-bit delta bytes. All coordinate addition and 8×8 grid wrap-around run inside `snake_swipe.asm` on `alu_maps`.
 
 ## HTTP Endpoints
 
@@ -59,5 +59,5 @@ Start the OOS-8 stack (using `SWIPE_INPUT` instead of `TWITCH_IN` on port `8005`
 ```
 
 Then open:
-- **Control Unit Dashboard:** `http://127.0.0.1:8000/` → select `snake` → **Load** → **Run**
+- **Control Unit Dashboard:** `http://127.0.0.1:8000/` → select `snake_swipe` → **Load** → **Run**
 - **Swipe Debug HUD:** `http://127.0.0.1:8005/preview`
