@@ -256,7 +256,9 @@ def test_distance_text_and_agreement():
 
 
 def test_page_coords_and_via():
-    url = "https://www.google.com/maps/dir/-31.63475,129.029031/-31.637252,129.049907/@-31.6,129,14z"
+    url = (
+        "https://www.google.com/maps/dir/-31.63475,129.029031/-31.637252,129.049907/@-31.6,129,14z"
+    )
     assert page_coords(url) == [(-31.63475, 129.029031), (-31.637252, 129.049907)]
     link = "Driving 4 hr 399 km via National Highway 1 and National Highway A1 Fastest route"
     assert via_roads(link) == ["National Highway 1", "National Highway A1"]
