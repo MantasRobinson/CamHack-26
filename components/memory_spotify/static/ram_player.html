@@ -853,6 +853,7 @@
     const state = {
       lut: [],
       prevBytes: null,
+      memoryLayout: "split",
       polling: true,
       pollInFlight: false,
       pollTimer: null,
@@ -1148,7 +1149,7 @@
         const lo = val & 0x0F;
         const hiMeta = getNibbleMeta(hi);
         const loMeta = getNibbleMeta(lo);
-        const opName = (addr % 2 === 0 && val !== 0 && OPCODE_NAMES[val]) ? OPCODE_NAMES[val] : "";
+        const opName = (state.memoryLayout === "unified" && addr % 2 === 0 && val !== 0 && OPCODE_NAMES[val]) ? OPCODE_NAMES[val] : "";
 
         cell.className = "cell" + (val !== 0 ? " nonzero" : "") + (state.selectedAddr === addr ? " selected" : "");
         cell.innerHTML = "";
@@ -1320,6 +1321,7 @@
           throw new Error(`HTTP ${healthRes.status}`);
         }
         const health = await healthRes.json();
+        state.memoryLayout = health.memory_layout || "split";
         const needDump =
           forceLiveDump ||
           state.prevBytes === null ||

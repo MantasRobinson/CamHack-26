@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 from collections.abc import Iterator
 
 from .clock import DEFAULT_USER_AGENT, WikiClock, iter_recent_changes
@@ -57,8 +58,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--trigger",
         choices=VALID_TRIGGERS,
-        default="both",
-        help="edges that fire the webhook (default: both)",
+        default="rising",
+        help="edges that fire the webhook (default: rising)",
     )
     parser.add_argument(
         "--webhook-timeout",
@@ -112,12 +113,14 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     dispatcher: WebhookDispatcher | None = None
+    halted_event = threading.Event()
     if args.webhook is not None and args.webhook.strip():
         try:
             dispatcher = WebhookDispatcher(
                 url=args.webhook,
                 trigger=args.trigger,
                 timeout=args.webhook_timeout,
+                on_halt=halted_event.set,
             )
         except ValueError as exc:
             sys.exit(str(exc))
@@ -146,6 +149,9 @@ def main(argv: list[str] | None = None) -> None:
     interrupted = False
     try:
         for event, fake_now in events:
+            if halted_event.is_set():
+                print("wikiclock paused: control unit halted", file=sys.stderr, flush=True)
+                break
             tick = clock.process(event, now=fake_now)
             if tick is None:
                 continue
@@ -161,6 +167,9 @@ def main(argv: list[str] | None = None) -> None:
             else:
                 out = json.dumps(tick_dict, ensure_ascii=False) if args.json else tick.format_line()
             print(out, flush=True)
+            if halted_event.is_set():
+                print("wikiclock paused: control unit halted", file=sys.stderr, flush=True)
+                break
             if args.count is not None and clock.ticks >= args.count:
                 break
     except KeyboardInterrupt:

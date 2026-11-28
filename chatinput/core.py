@@ -79,7 +79,7 @@ class ChatInput:
         self.started_at = (datetime.now(timezone.utc) - timedelta(seconds=backlog_grace)
                            if skip_backlog else None)
         self.jobs: queue.Queue[Job] = queue.Queue(max_jobs)
-        self.controls: queue.Queue[str] = queue.Queue()
+        self.controls: queue.Queue[str] = queue.Queue(maxsize=32)
         self.input_device = InputFIFO()
         self._seen: deque[str] = deque(maxlen=5000)
         self._seen_set: set[str] = set()
@@ -145,7 +145,11 @@ class ChatInput:
             if self.control_from == "owner" and not (msg.is_owner or msg.is_moderator):
                 self.stats["rejected"] += 1
                 return "not allowed"
-            self.controls.put(cmd.word)
+            try:
+                self.controls.put_nowait(cmd.word)
+            except queue.Full:
+                self.stats["full"] += 1
+                return "full"
             self.stats["controls"] += 1
             self.log(f"[chat] {who}: !{cmd.word}{lag_note}")
             return "control"

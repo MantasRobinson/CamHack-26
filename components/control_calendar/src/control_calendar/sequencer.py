@@ -112,16 +112,16 @@ class Machine:
             "HALT": self._halt,
         }
         self._readers = {
-            "ram": lambda a: self.subs.memory.read(a),
-            "input": lambda _a: self.subs.input.read(),
-            "disk_sector": lambda _a: self.subs.disk.read_sector(),
-            "disk_data": lambda _a: self.subs.disk.read_data(),
+            "ram": lambda a, c: self.subs.memory.read(a, sync_mode=c.sync_mode),
+            "input": lambda _a, c: self.subs.input.read(sync_mode=c.sync_mode),
+            "disk_sector": lambda _a, _c: self.subs.disk.read_sector(),
+            "disk_data": lambda _a, c: self.subs.disk.read_data(sync_mode=c.sync_mode),
         }
         self._writers = {
-            "ram": lambda a, v, _c: self.subs.memory.write(a, v),
+            "ram": lambda a, v, c: self.subs.memory.write(a, v, sync_mode=c.sync_mode),
             "output": lambda _a, v, c: self.subs.output.write(v, c.sync_mode, c.cycle_id),
             "disk_sector": lambda _a, v, _c: self.subs.disk.write_sector(v),
-            "disk_data": lambda _a, v, _c: self.subs.disk.write_data(v),
+            "disk_data": lambda _a, v, c: self.subs.disk.write_data(v, sync_mode=c.sync_mode),
         }
 
     # ---- events ----------------------------------------------------------------------------
@@ -203,8 +203,8 @@ class Machine:
                 self._inflight[cid] = None
             if others:
                 self._hazard([*others, cid], "overlap", None)
-            ctx.pc = self.subs.memory.read(isa.PC_ADDR)
-            flags_byte = self.subs.memory.read(isa.FLAGS_ADDR)
+            ctx.pc = self.subs.memory.read(isa.PC_ADDR, sync_mode=sync_mode)
+            flags_byte = self.subs.memory.read(isa.FLAGS_ADDR, sync_mode=sync_mode)
             if flags_byte not in isa.FLAGS_DECODE:
                 raise CuError("DECODE_FAILED", f"FLAGS byte {flags_byte} is not in the flags table")
             ctx.flags = isa.FLAGS_DECODE[flags_byte]
@@ -386,7 +386,7 @@ class Machine:
     def _mem_read(self, ctx: Ctx, latch: str, src: str) -> str:
         addr, label = self._addr(ctx, src)
         unit = self._route(addr, "r")
-        ctx.latches[latch] = self._readers[unit](addr)
+        ctx.latches[latch] = self._readers[unit](addr, ctx)
         return f"{latch} <- {label} ({unit} {addr}) = {ctx.latches[latch]}"
 
     def _mem_write(self, ctx: Ctx, dst: str, latch: str) -> str:
@@ -413,13 +413,15 @@ class Machine:
         z, n, c, _irq = ctx.flags
         new = (ctx.f.get("Z", z), ctx.f.get("N", n), ctx.f.get("C", c), self.subs.input.ready())
         byte = isa.FLAGS_ENCODE[new]
-        self.subs.memory.write(isa.FLAGS_ADDR, byte)
+        self.subs.memory.write(isa.FLAGS_ADDR, byte, sync_mode=ctx.sync_mode)
         names = " ".join(f"{k}{int(v)}" for k, v in isa.flags_dict(new).items())
         return f"FLAGS <- {byte} ({names})"
 
     def _dev_read(self, ctx: Ctx, dev: str, _arrow: str, latch: str) -> str:
         ctx.latches[latch] = (
-            self.subs.input.read() if dev == "input" else self.subs.disk.read_data()
+            self.subs.input.read(sync_mode=ctx.sync_mode)
+            if dev == "input"
+            else self.subs.disk.read_data(sync_mode=ctx.sync_mode)
         )
         return f"{latch} <- {dev} = {ctx.latches[latch]}"
 
@@ -428,7 +430,7 @@ class Machine:
         if dev == "output":
             out = self.subs.output.write(value, ctx.sync_mode, ctx.cycle_id)
         else:
-            self.subs.disk.write_data(value)
+            self.subs.disk.write_data(value, sync_mode=ctx.sync_mode)
             out = "disk data written"
         ctx.written = value
         return f"{dev} <- {latch} = {value} · {out}"
@@ -441,12 +443,12 @@ class Machine:
         ctx.extra = {"occurrence_date": day, "calendar_latency_ms": ms}
         if nxt is None:
             raise CuError("PC_OVERFLOW", f"no PC occurrence after {ctx.pc}")
-        self.subs.memory.write(isa.PC_ADDR, nxt)
+        self.subs.memory.write(isa.PC_ADDR, nxt, sync_mode=ctx.sync_mode)
         ctx.pc_next = nxt
         return f"Calendar next occurrence: {day} -> PC {nxt}"
 
     def _pc_load(self, ctx: Ctx, _operand: str) -> str:
-        self.subs.memory.write(isa.PC_ADDR, ctx.fields["B1"])
+        self.subs.memory.write(isa.PC_ADDR, ctx.fields["B1"], sync_mode=ctx.sync_mode)
         ctx.pc_next = ctx.fields["B1"]
         return f"PC <- {ctx.fields['B1']}"
 
@@ -459,7 +461,7 @@ class Machine:
     # ---- control + state ---------------------------------------------------------------------
 
     def get_state(self) -> dict:
-        ram = self.subs.memory.read_ram()
+        ram = self.subs.memory.read_ram(sync_mode=self.sync_mode)
         by_addr = dict(zip(isa.RAM_ADDRS, ram, strict=True))
         flags = isa.FLAGS_DECODE.get(by_addr[isa.FLAGS_ADDR])
         return {
@@ -507,7 +509,7 @@ class Machine:
     def _reset(self) -> None:
         self.wait_idle(timeout_s=60.0)
         self.subs.memory.reset()
-        self.subs.memory.write(isa.PC_ADDR, isa.ZERO)
+        self.subs.memory.write(isa.PC_ADDR, isa.ZERO, sync_mode=self.sync_mode)
         self.subs.output.clear()
         with self._lock:
             self.retired = self.dropped_ticks = self.hazards = 0

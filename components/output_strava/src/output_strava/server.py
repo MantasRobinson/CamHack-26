@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 import time
@@ -23,6 +24,7 @@ from .strava import (
 
 PREVIEW_HTML_PATH = Path(__file__).with_name("preview.html")
 DEFAULT_PORT = 8006
+_LOCAL_ORIGIN_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$")
 
 
 class OutputStravaService:
@@ -273,8 +275,23 @@ class _OutputHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:
         return
 
+    def _send_cors_headers(self) -> None:
+        origin = self.headers.get("Origin", "")
+        if origin and _LOCAL_ORIGIN_RE.match(origin):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self._send_cors_headers()
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def _send_bytes(self, status: int, content_type: str, body: bytes) -> None:
         self.send_response(status)
+        self._send_cors_headers()
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-cache")
@@ -370,8 +387,14 @@ def serve(
     display_host = "127.0.0.1" if host == "0.0.0.0" else host
     base_url = f"http://{display_host}:{port}"
 
+    cursor = (
+        TimestampCursor(path=Path(__file__).resolve().parents[2] / ".strava_cursor.json")
+        if not dry_run and replay_path is None
+        else TimestampCursor()
+    )
     service = OutputStravaService(
         dry_run=dry_run,
+        cursor=cursor,
         recorder=recorder,
         replayer=replayer,
         preview_base_url=base_url,

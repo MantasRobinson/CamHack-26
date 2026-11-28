@@ -13,7 +13,7 @@ from .http import HttpComponent, frame
 
 class LiveDisk(HttpComponent):
     def __init__(self, base_url: str) -> None:
-        super().__init__(base_url, "disk")
+        super().__init__(base_url, "disk", timeout_s=90.0)
 
     def _get(self, path: str) -> str:
         b = isa.canonical(self.request("GET", path).get("data"))
@@ -27,8 +27,12 @@ class LiveDisk(HttpComponent):
     def write_sector(self, value: str) -> None:
         self.request("POST", "/disk/sector", frame("LICHESS_HDD", "WRITE", addr="0x22", data=value))
 
-    def read_data(self) -> str:
-        return self._get("/disk/data")
+    def read_data(self, sync_mode: str = "SYNC") -> str:
+        return self._get(f"/disk/data?sync_mode={sync_mode}")
 
-    def write_data(self, value: str) -> None:
-        self.request("POST", "/disk/data", frame("LICHESS_HDD", "WRITE", addr="0x23", data=value))
+    def write_data(self, value: str, sync_mode: str = "SYNC") -> None:
+        self.request(
+            "POST",
+            "/disk/data",
+            frame("LICHESS_HDD", "WRITE", addr="0x23", data=value, sync_mode=sync_mode),
+        )

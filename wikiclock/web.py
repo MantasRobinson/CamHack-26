@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import queue
 import random
+import re
 import sys
 import threading
 import time
@@ -24,6 +25,7 @@ from .dispatcher import (
 )
 
 UI_HTML_PATH = Path(__file__).with_name("ui.html")
+_LOCAL_ORIGIN_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$")
 
 _DEMO_ARTICLES = [
     ("enwiki", 0, False, "Cambridge", "AdaL", 184),
@@ -362,10 +364,25 @@ class _ClockRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:
         return
 
+    def _send_cors_headers(self) -> None:
+        origin = self.headers.get("Origin", "")
+        if origin and _LOCAL_ORIGIN_RE.match(origin):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+
+    def do_OPTIONS(self) -> None:
+        self.send_response(204)
+        self._send_cors_headers()
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def _send_bytes(
         self, status: int, content_type: str, body: bytes
     ) -> None:
         self.send_response(status)
+        self._send_cors_headers()
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-cache")
@@ -380,6 +397,20 @@ class _ClockRequestHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path in ("/", "/index.html"):
             self._send_bytes(200, "text/html; charset=utf-8", self.server.ui_html)
+            return
+        if path == "/health":
+            snap = self.server.hub.get_control_snapshot()
+            self._send_json(
+                200,
+                {
+                    "status": "ok",
+                    "component": "WIKI_CLK",
+                    "mode": self.server.hub.mode,
+                    "paused": snap["paused"],
+                    "halted_by_cu": snap["halted_by_cu"],
+                    "webhook": snap["webhook"],
+                },
+            )
             return
         if path == "/api/state":
             self._send_json(200, self.server.hub.get_snapshot())

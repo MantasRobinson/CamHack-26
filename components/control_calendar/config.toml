@@ -10,11 +10,11 @@ mock = []                 # any of "memory", "disk", "input", "output"
 mock_latency_s = 0.0      # per mock-memory access; > 0 makes ASYNC races easier to see
 
 [urls]
-alu = "http://localhost:8002"
-memory = "http://localhost:8003"
-disk = "http://localhost:8004"
-input = "http://localhost:8005"
-output = "http://localhost:8006"
+alu = "http://127.0.0.1:8002"
+memory = "http://127.0.0.1:8003"
+disk = "http://127.0.0.1:8004"
+input = "http://127.0.0.1:8005"
+output = "http://127.0.0.1:8006"
 
 [calendar]
 credentials = "secrets/credentials.json"

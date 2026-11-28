@@ -27,8 +27,9 @@ from typing import Any, Literal
 import httpx
 from dotenv import load_dotenv
 from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # ---------------------------------------------------------------------------
 # Static Lookup Tables (zero user-program arithmetic at runtime)
@@ -48,9 +49,17 @@ TRACKS_TO_BYTE: dict[tuple[str, str], int] = {
     pair: byte_val for byte_val, pair in enumerate(BYTE_TO_TRACKS)
 }
 BYTE_TO_HEX: tuple[str, ...] = tuple(f"0x{b:02X}" for b in range(256))
+HEX_TO_BYTE: dict[str, int] = {}
+for _b in range(256):
+    HEX_TO_BYTE[f"0x{_b:02X}"] = _b
+    HEX_TO_BYTE[f"0x{_b:02x}"] = _b
+    HEX_TO_BYTE[f"0X{_b:02X}"] = _b
+    HEX_TO_BYTE[f"0X{_b:02x}"] = _b
+    HEX_TO_BYTE[str(_b)] = _b
 
 MAX_BANK_SIZE = 50
 ADDR_TO_SLOTS: tuple[tuple[int, int], ...] = tuple((2 * i, 2 * i + 1) for i in range(MAX_BANK_SIZE))
+INSTR_TO_BYTES: tuple[tuple[int, int], ...] = tuple((2 * k, 2 * k + 1) for k in range(MAX_BANK_SIZE))
 ADDR_NEXT: tuple[int, ...] = tuple(i + 1 for i in range(256))
 HEX_NIBBLES: tuple[str, ...] = tuple(f"0x{n:X}" for n in range(16))
 MOCK_LUT_METADATA: tuple[dict[str, Any], ...] = tuple(
@@ -125,6 +134,44 @@ class FlashRequest(BaseModel):
 
 class ListenRequest(BaseModel):
     device_id: str | None = None
+
+
+class MemReadRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    addr: str | int
+    sync_mode: Literal["SYNC", "ASYNC"] | None = None
+
+
+class MemWriteRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    addr: str | int
+    data: str | int
+    sync_mode: Literal["SYNC", "ASYNC"] | None = None
+
+
+class MemResetRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    sync_mode: Literal["SYNC", "ASYNC"] | None = None
+
+
+class RomLoadRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    words: list[list[str | int]]
+    sync_mode: Literal["SYNC", "ASYNC"] | None = None
+
+
+def _resolve_byte_param(raw: str | int, label: str = "value") -> int:
+    if isinstance(raw, bool):
+        raise HTTPException(status_code=400, detail=f"Invalid {label}: {raw!r}")
+    if isinstance(raw, int):
+        if 0 <= raw <= 255:
+            return raw
+        raise HTTPException(status_code=400, detail=f"{label} out of range (0..255): {raw}")
+    if isinstance(raw, str):
+        found = HEX_TO_BYTE.get(raw.strip())
+        if found is not None:
+            return found
+    raise HTTPException(status_code=400, detail=f"Invalid {label}: {raw!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -384,7 +431,7 @@ class MockBank:
 
 @dataclass
 class ServiceConfig:
-    memory_layout: str = "unified"
+    memory_layout: str = "split"
     bank_size: int = 48
     mock_mode: bool = False
     sync_mode: str = "SYNC"
@@ -406,7 +453,7 @@ class ServiceConfig:
     @classmethod
     def from_env(cls) -> "ServiceConfig":
         _load_env_files()
-        layout = os.environ.get("MEMORY_LAYOUT", "unified").strip().lower()
+        layout = os.environ.get("MEMORY_LAYOUT", "split").strip().lower()
         if layout not in {"unified", "split"}:
             raise ValueError(f"Invalid MEMORY_LAYOUT={layout!r}; expected 'unified' or 'split'")
 
@@ -500,6 +547,7 @@ class SpotifyMemoryService:
             "ram1": None,
             "rom": None,
         }
+        self._rom_cache: tuple[list[str], str] | None = None
         self._last_listen_ts: float = 0.0
         self._listen_lock = asyncio.Lock()
         self._telemetry_tasks: set[asyncio.Task[None]] = set()
@@ -576,22 +624,28 @@ class SpotifyMemoryService:
                 },
             )
 
+    def _effective_sync_mode(self, sync_mode: str | None = None) -> str:
+        if sync_mode is None:
+            return self.sync_mode
+        mode = sync_mode.strip().upper()
+        return mode if mode in {"SYNC", "ASYNC"} else self.sync_mode
+
     def _validate_pc(self, pc: int) -> None:
         limit = (
             self.active_ram_size
             if self.config.memory_layout == "unified"
             else self.config.bank_size
         )
-        max_valid_pc = limit - 2
+        max_valid_pc = (limit // 2) - 1
         if not (0 <= pc <= max_valid_pc):
             raise HTTPException(
                 status_code=400,
                 detail={
                     "error": "PC_OUT_OF_RANGE",
                     "message": (
-                        f"PC 0x{pc:02X} ({pc}) is outside valid 2-byte instruction bounds "
-                        f"(0x00–0x{max_valid_pc:02X}) for active limit={limit} of the 256-byte "
-                        f"OOS-8 address space."
+                        f"PC 0x{pc:02X} ({pc}) is outside valid instruction index bounds "
+                        f"(0x00–0x{max_valid_pc:02X}) for active limit={limit} bytes of the "
+                        f"256-byte OOS-8 address space."
                     ),
                     "pc": pc,
                     "bank_size": self.config.bank_size,
@@ -612,9 +666,11 @@ class SpotifyMemoryService:
         data: int,
         dispatched_ms: int,
         completed_ms: int,
+        sync_mode: str | None = None,
     ) -> None:
         if not self.config.telemetry_url:
             return
+        mode = self._effective_sync_mode(sync_mode)
         self.cycle_id += 1
         frame = {
             "cycle_id": self.cycle_id,
@@ -624,7 +680,7 @@ class SpotifyMemoryService:
             "op": op,
             "addr": BYTE_TO_HEX[addr] if 0 <= addr <= 0xFF else f"0x{addr:02X}",
             "data": BYTE_TO_HEX[data] if 0 <= data <= 0xFF else f"0x{data:02X}",
-            "sync_mode": self.sync_mode,
+            "sync_mode": mode,
             "timestamps_ms": {
                 "dispatched": dispatched_ms,
                 "completed": completed_ms,
@@ -693,11 +749,11 @@ class SpotifyMemoryService:
                 except ValueError:
                     delay_s = 1.0
                 self._quota.record_429(delay_s)
-                if "QUOTA_EXCEEDED" in body_text.upper():
+                if "QUOTA_EXCEEDED" in body_text.upper() or delay_s > 5.0:
                     self._trigger_quota_failover()
                     raise _QuotaExceededFailover()
-                if attempt < 3:
-                    await asyncio.sleep(delay_s)
+                if attempt < 2:
+                    await asyncio.sleep(min(delay_s, 5.0))
                     continue
 
             if resp.status_code >= 400:
@@ -734,9 +790,10 @@ class SpotifyMemoryService:
                     }
         return uris
 
-    async def _get_bank_snapshot_id(self, bank_key: str) -> str:
+    async def _get_bank_snapshot_id(self, bank_key: str, *, sync_mode: str | None = None) -> str:
+        mode = self._effective_sync_mode(sync_mode)
         if self.using_mock:
-            _, snap = self._mock_banks[bank_key].get_tracks(self.sync_mode)
+            _, snap = self._mock_banks[bank_key].get_tracks(mode)
             return snap
         pid = self._playlist_id_for_key(bank_key)
         resp = await self._spotify_request(
@@ -747,11 +804,12 @@ class SpotifyMemoryService:
         return str(resp.json().get("snapshot_id", ""))
 
     async def _get_byte_tracks(
-        self, bank_key: str, slot_hi: int, slot_lo: int
+        self, bank_key: str, slot_hi: int, slot_lo: int, *, sync_mode: str | None = None
     ) -> tuple[str, str, str]:
         """Targeted random-access READ(addr): fetch only 2 tracks at offset=2*addr, limit=2."""
+        mode = self._effective_sync_mode(sync_mode)
         if self.using_mock:
-            tracks, snap = self._mock_banks[bank_key].get_tracks(self.sync_mode)
+            tracks, snap = self._mock_banks[bank_key].get_tracks(mode)
             return tracks[slot_hi], tracks[slot_lo], snap
 
         pid = self._playlist_id_for_key(bank_key)
@@ -767,17 +825,21 @@ class SpotifyMemoryService:
             lo_uri = uris[1] if len(uris) > 1 else SPOTIFY_LUT[0]
             snap = data.get("snapshot_id")
             if not snap:
-                snap = await self._get_bank_snapshot_id(bank_key)
+                if mode == "ASYNC":
+                    snap = await self._get_bank_snapshot_id(bank_key, sync_mode=mode)
+                else:
+                    snap = self._last_written_snap.get(bank_key) or ""
             return hi_uri, lo_uri, str(snap or "")
         except _QuotaExceededFailover:
-            tracks, snap = self._mock_banks[bank_key].get_tracks(self.sync_mode)
+            tracks, snap = self._mock_banks[bank_key].get_tracks(mode)
             return tracks[slot_hi], tracks[slot_lo], snap
 
     async def _get_bank_tracks(
-        self, bank_key: str, *, need_snapshot: bool = True
+        self, bank_key: str, *, need_snapshot: bool = True, sync_mode: str | None = None
     ) -> tuple[list[str], str]:
+        mode = self._effective_sync_mode(sync_mode)
         if self.using_mock:
-            tracks, snap = self._mock_banks[bank_key].get_tracks(self.sync_mode)
+            tracks, snap = self._mock_banks[bank_key].get_tracks(mode)
             self._last_known_tracks[bank_key] = tracks
             return tracks, snap
 
@@ -792,7 +854,7 @@ class SpotifyMemoryService:
             uris = self._extract_item_uris(data)
             snap = data.get("snapshot_id")
             if need_snapshot and not snap:
-                snap = await self._get_bank_snapshot_id(bank_key)
+                snap = await self._get_bank_snapshot_id(bank_key, sync_mode=mode)
             expected = self.config.bank_size * 2
             if len(uris) < expected:
                 uris.extend([SPOTIFY_LUT[0]] * (expected - len(uris)))
@@ -804,25 +866,31 @@ class SpotifyMemoryService:
                 self._cached_snap_tracks[bank_key] = (snap_str, list(uris))
             return uris, snap_str
         except _QuotaExceededFailover:
-            tracks, snap = self._mock_banks[bank_key].get_tracks(self.sync_mode)
+            tracks, snap = self._mock_banks[bank_key].get_tracks(mode)
             return tracks, snap
 
-    async def _get_bank_tracks_for_dump(self, bank_key: str) -> tuple[list[str], str]:
+    async def _get_bank_tracks_for_dump(
+        self, bank_key: str, *, sync_mode: str | None = None
+    ) -> tuple[list[str], str]:
+        mode = self._effective_sync_mode(sync_mode)
         if self.using_mock:
-            return await self._get_bank_tracks(bank_key)
+            return await self._get_bank_tracks(bank_key, sync_mode=mode)
         try:
-            observed_snap = await self._get_bank_snapshot_id(bank_key)
+            observed_snap = await self._get_bank_snapshot_id(bank_key, sync_mode=mode)
         except _QuotaExceededFailover:
-            tracks, snap = self._mock_banks[bank_key].get_tracks(self.sync_mode)
+            tracks, snap = self._mock_banks[bank_key].get_tracks(mode)
             return tracks, snap
         cached = self._cached_snap_tracks.get(bank_key)
         if observed_snap and cached is not None and cached[0] == observed_snap:
             return list(cached[1]), observed_snap
-        return await self._get_bank_tracks(bank_key)
+        return await self._get_bank_tracks(bank_key, sync_mode=mode)
 
-    async def _put_bank_tracks(self, bank_key: str, tracks: list[str]) -> str:
+    async def _put_bank_tracks(
+        self, bank_key: str, tracks: list[str], *, sync_mode: str | None = None
+    ) -> str:
+        mode = self._effective_sync_mode(sync_mode)
         if self.using_mock:
-            snap = self._mock_banks[bank_key].put_tracks(tracks, self.sync_mode)
+            snap = self._mock_banks[bank_key].put_tracks(tracks, mode)
             self._last_written_snap[bank_key] = snap
             self._last_known_tracks[bank_key] = list(tracks)
             return snap
@@ -841,15 +909,15 @@ class SpotifyMemoryService:
             if new_snap:
                 self._cached_snap_tracks[bank_key] = (new_snap, list(tracks))
 
-            if self.sync_mode == "SYNC" and new_snap:
+            if mode == "SYNC" and new_snap:
                 for _ in range(self.config.barrier_max_polls):
-                    observed_snap = await self._get_bank_snapshot_id(bank_key)
+                    observed_snap = await self._get_bank_snapshot_id(bank_key, sync_mode=mode)
                     if observed_snap == new_snap:
                         break
                     await asyncio.sleep(self.config.barrier_poll_interval_s)
             return new_snap
         except _QuotaExceededFailover:
-            snap = self._mock_banks[bank_key].put_tracks(tracks, self.sync_mode)
+            snap = self._mock_banks[bank_key].put_tracks(tracks, mode)
             self._last_written_snap[bank_key] = snap
             return snap
 
@@ -863,35 +931,40 @@ class SpotifyMemoryService:
             )
         return TRACKS_TO_BYTE[pair]
 
-    async def _write_bank_tracks(self, bank_key: str, tracks: list[str]) -> str:
-        if self.sync_mode == "SYNC":
+    async def _write_bank_tracks(
+        self, bank_key: str, tracks: list[str], *, sync_mode: str | None = None
+    ) -> str:
+        mode = self._effective_sync_mode(sync_mode)
+        if mode == "SYNC":
             async with self._bank_locks[bank_key]:
-                return await self._put_bank_tracks(bank_key, tracks)
-        return await self._put_bank_tracks(bank_key, tracks)
+                return await self._put_bank_tracks(bank_key, tracks, sync_mode=mode)
+        return await self._put_bank_tracks(bank_key, tracks, sync_mode=mode)
 
-    async def init_ram(self) -> dict[str, Any]:
+    async def init_ram(self, *, sync_mode: str | None = None) -> dict[str, Any]:
+        mode = self._effective_sync_mode(sync_mode)
         dispatched_ms = int(time.time() * 1000)
         bank_key = self._effective_bank_key("ram")
         zero_hi, zero_lo = BYTE_TO_TRACKS[0]
         tracks = [uri for _ in range(self.config.bank_size) for uri in (zero_hi, zero_lo)]
 
-        snap = await self._write_bank_tracks(bank_key, tracks)
+        snap = await self._write_bank_tracks(bank_key, tracks, sync_mode=mode)
         tracks_written = len(tracks)
         if self.config.ram_bank1_playlist_id:
-            await self._write_bank_tracks("ram1", list(tracks))
+            await self._write_bank_tracks("ram1", list(tracks), sync_mode=mode)
             tracks_written += len(tracks)
 
         self.seq += 1
         completed_ms = int(time.time() * 1000)
         self._emit_telemetry(
             bus_type="CTRL",
-            src="N8N_CU",
+            src="GCAL_CU",
             dst="SPOTIFY_RAM",
             op="WRITE",
             addr=0,
             data=0,
             dispatched_ms=dispatched_ms,
             completed_ms=completed_ms,
+            sync_mode=mode,
         )
         return {
             "status": "initialized",
@@ -903,8 +976,13 @@ class SpotifyMemoryService:
         }
 
     async def flash_bytes(
-        self, raw_bytes: list[int | str], target: Literal["auto", "rom", "ram"] = "auto"
+        self,
+        raw_bytes: list[int | str],
+        target: Literal["auto", "rom", "ram"] = "auto",
+        *,
+        sync_mode: str | None = None,
     ) -> dict[str, Any]:
+        mode = self._effective_sync_mode(sync_mode)
         dispatched_ms = int(time.time() * 1000)
         if target == "auto":
             role: Literal["rom", "ram"] = "rom" if self.config.memory_layout == "split" else "ram"
@@ -960,25 +1038,30 @@ class SpotifyMemoryService:
         bank0_bytes = normalized[: self.config.bank_size]
         bank0_padded = bank0_bytes + [0] * (self.config.bank_size - len(bank0_bytes))
         tracks0 = [uri for b in bank0_padded for uri in BYTE_TO_TRACKS[b]]
-        snap = await self._write_bank_tracks(bank_key, tracks0)
+        if bank_key == "rom":
+            self._rom_cache = None
+        snap = await self._write_bank_tracks(bank_key, tracks0, sync_mode=mode)
+        if bank_key == "rom":
+            self._rom_cache = (list(tracks0), snap)
 
         if bank_key == "ram" and self.config.ram_bank1_playlist_id:
             bank1_bytes = normalized[self.config.bank_size :]
             bank1_padded = bank1_bytes + [0] * (self.config.bank_size - len(bank1_bytes))
             tracks1 = [uri for b in bank1_padded for uri in BYTE_TO_TRACKS[b]]
-            await self._write_bank_tracks("ram1", tracks1)
+            await self._write_bank_tracks("ram1", tracks1, sync_mode=mode)
 
         self.seq += 1
         completed_ms = int(time.time() * 1000)
         self._emit_telemetry(
             bus_type="DATA",
-            src="N8N_CU",
+            src="GCAL_CU",
             dst="SPOTIFY_ROM" if role == "rom" else "SPOTIFY_RAM",
             op="WRITE",
             addr=0,
             data=normalized[0] if normalized else 0,
             dispatched_ms=dispatched_ms,
             completed_ms=completed_ms,
+            sync_mode=mode,
         )
         return {
             "status": "flashed",
@@ -990,25 +1073,34 @@ class SpotifyMemoryService:
             "failover_mock": self.failover_mock,
         }
 
-    async def fetch_instruction(self, pc: int) -> dict[str, Any]:
+    async def fetch_instruction(
+        self, pc: int, *, sync_mode: str | None = None
+    ) -> dict[str, Any]:
+        """Fetch 2-byte instruction at instruction index `pc` (ROM tracks 4*pc..4*pc+3)."""
         self._validate_pc(pc)
+        mode = self._effective_sync_mode(sync_mode)
         dispatched_ms = int(time.time() * 1000)
         bank_key = self._effective_bank_key("rom")
-        pc_next = ADDR_NEXT[pc]
+        b0_addr, b1_addr = INSTR_TO_BYTES[pc]
 
         if bank_key == "ram":
-            bank0, s0_hi, s0_lo = self._ram_addr_map[pc]
-            bank1, s1_hi, s1_lo = self._ram_addr_map[pc_next]
-            tracks0, snap = await self._get_bank_tracks(bank0)
+            bank0, s0_hi, s0_lo = self._ram_addr_map[b0_addr]
+            bank1, s1_hi, s1_lo = self._ram_addr_map[b1_addr]
+            tracks0, snap = await self._get_bank_tracks(bank0, sync_mode=mode)
             if bank1 == bank0:
                 tracks1 = tracks0
             else:
-                tracks1, _ = await self._get_bank_tracks(bank1)
+                tracks1, _ = await self._get_bank_tracks(bank1, sync_mode=mode)
         else:
-            tracks0, snap = await self._get_bank_tracks(bank_key)
+            if not self.using_mock and self._rom_cache is not None:
+                tracks0, snap = self._rom_cache
+            else:
+                tracks0, snap = await self._get_bank_tracks(bank_key, sync_mode=mode)
+                if not self.using_mock:
+                    self._rom_cache = (list(tracks0), snap)
             tracks1 = tracks0
-            s0_hi, s0_lo = ADDR_TO_SLOTS[pc]
-            s1_hi, s1_lo = ADDR_TO_SLOTS[pc_next]
+            s0_hi, s0_lo = ADDR_TO_SLOTS[b0_addr]
+            s1_hi, s1_lo = ADDR_TO_SLOTS[b1_addr]
 
         opcode = self._decode_byte(tracks0[s0_hi], tracks0[s0_lo])
         operand = self._decode_byte(tracks1[s1_hi], tracks1[s1_lo])
@@ -1019,15 +1111,17 @@ class SpotifyMemoryService:
         self._emit_telemetry(
             bus_type="ADDR",
             src="SPOTIFY_ROM" if bank_key == "rom" else "SPOTIFY_RAM",
-            dst="N8N_CU",
+            dst="GCAL_CU",
             op="READ",
             addr=pc,
             data=opcode,
             dispatched_ms=dispatched_ms,
             completed_ms=completed_ms,
+            sync_mode=mode,
         )
         return {
             "pc": pc,
+            "word": [BYTE_TO_HEX[opcode], BYTE_TO_HEX[operand]],
             "opcode": opcode,
             "operand": operand,
             "mnemonic": mnemonic,
@@ -1039,15 +1133,18 @@ class SpotifyMemoryService:
             "failover_mock": self.failover_mock,
         }
 
-    async def read_byte(self, addr: int) -> dict[str, Any]:
+    async def read_byte(self, addr: int, *, sync_mode: str | None = None) -> dict[str, Any]:
         self._validate_addr(addr, bank="ram")
+        mode = self._effective_sync_mode(sync_mode)
         dispatched_ms = int(time.time() * 1000)
         if self.config.memory_layout == "unified" or self.config.ram_bank1_playlist_id:
             bank_key, slot_hi, slot_lo = self._ram_addr_map[addr]
         else:
             bank_key = "ram"
             slot_hi, slot_lo = ADDR_TO_SLOTS[addr]
-        hi_uri, lo_uri, snap = await self._get_byte_tracks(bank_key, slot_hi, slot_lo)
+        hi_uri, lo_uri, snap = await self._get_byte_tracks(
+            bank_key, slot_hi, slot_lo, sync_mode=mode
+        )
 
         value = self._decode_byte(hi_uri, lo_uri)
         expected_snap = self._last_written_snap.get(bank_key)
@@ -1059,12 +1156,13 @@ class SpotifyMemoryService:
         self._emit_telemetry(
             bus_type="DATA",
             src="SPOTIFY_RAM",
-            dst="N8N_CU",
+            dst="GCAL_CU",
             op="READ",
             addr=addr,
             data=value,
             dispatched_ms=dispatched_ms,
             completed_ms=completed_ms,
+            sync_mode=mode,
         )
         return {
             "addr": addr,
@@ -1077,23 +1175,32 @@ class SpotifyMemoryService:
             "failover_mock": self.failover_mock,
         }
 
-    async def write_byte(self, addr: int, value: int) -> dict[str, Any]:
+    async def write_byte(
+        self, addr: int, value: int, *, sync_mode: str | None = None
+    ) -> dict[str, Any]:
         self._validate_addr(addr, bank="ram")
+        mode = self._effective_sync_mode(sync_mode)
         dispatched_ms = int(time.time() * 1000)
         bank_key, slot_hi, slot_lo = self._ram_addr_map[addr]
         new_hi, new_lo = BYTE_TO_TRACKS[value]
 
         async def _rmw() -> str:
-            tracks, _ = await self._get_bank_tracks(bank_key, need_snapshot=False)
-            if self.sync_mode == "ASYNC" and self.using_mock:
+            known = self._last_known_tracks.get(bank_key)
+            if mode == "SYNC" and not self.using_mock and known is not None:
+                tracks = list(known)
+            else:
+                tracks, _ = await self._get_bank_tracks(
+                    bank_key, need_snapshot=False, sync_mode=mode
+                )
+            if mode == "ASYNC" and self.using_mock:
                 # Yield between GET and PUT so concurrent ASYNC writes can expose lost updates
                 await asyncio.sleep(0.01)
             updated = list(tracks)
             updated[slot_hi] = new_hi
             updated[slot_lo] = new_lo
-            return await self._put_bank_tracks(bank_key, updated)
+            return await self._put_bank_tracks(bank_key, updated, sync_mode=mode)
 
-        if self.sync_mode == "SYNC":
+        if mode == "SYNC":
             async with self._bank_locks[bank_key]:
                 snap = await _rmw()
         else:
@@ -1103,13 +1210,14 @@ class SpotifyMemoryService:
         completed_ms = int(time.time() * 1000)
         self._emit_telemetry(
             bus_type="DATA",
-            src="N8N_CU",
+            src="GCAL_CU",
             dst="SPOTIFY_RAM",
             op="WRITE",
             addr=addr,
             data=value,
             dispatched_ms=dispatched_ms,
             completed_ms=completed_ms,
+            sync_mode=mode,
         )
         return {
             "addr": addr,
@@ -1121,8 +1229,13 @@ class SpotifyMemoryService:
         }
 
     async def dump_bank(
-        self, bank: Literal["ram", "rom"] = "ram", *, cached: bool = False
+        self,
+        bank: Literal["ram", "rom"] = "ram",
+        *,
+        cached: bool = False,
+        sync_mode: str | None = None,
     ) -> dict[str, Any]:
+        mode = self._effective_sync_mode(sync_mode)
         bank_key = self._effective_bank_key(bank)
         has_bank1 = bank_key == "ram" and bool(self.config.ram_bank1_playlist_id)
 
@@ -1155,7 +1268,7 @@ class SpotifyMemoryService:
                     "failover_mock": self.failover_mock,
                 }
 
-        tracks, snap = await self._get_bank_tracks_for_dump(bank_key)
+        tracks, snap = await self._get_bank_tracks_for_dump(bank_key, sync_mode=mode)
         expected_snap = self._last_written_snap.get(bank_key)
         stale_read = expected_snap is not None and snap != expected_snap
 
@@ -1166,7 +1279,7 @@ class SpotifyMemoryService:
         all_tracks = list(tracks)
 
         if has_bank1:
-            tracks1, snap1 = await self._get_bank_tracks_for_dump("ram1")
+            tracks1, snap1 = await self._get_bank_tracks_for_dump("ram1", sync_mode=mode)
             expected_snap1 = self._last_written_snap.get("ram1")
             if expected_snap1 is not None and snap1 != expected_snap1:
                 stale_read = True
@@ -1351,8 +1464,14 @@ def create_app(
 
     app = FastAPI(
         title="OOS-8 Pure Spotify RAM Service",
-        version="0.1.1",
+        version="0.2.0",
         lifespan=lifespan,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+        allow_methods=["*"],
+        allow_headers=["*"],
     )
     app.state.service = service
 
@@ -1423,8 +1542,80 @@ def create_app(
         return await service.dump_bank(bank=bank, cached=cached)
 
     @app.get("/fetch/{pc}")
-    async def fetch(pc: int) -> dict[str, Any]:
-        return await service.fetch_instruction(pc)
+    async def fetch(
+        pc: str,
+        sync_mode: Literal["SYNC", "ASYNC"] | None = Query(None),
+    ) -> dict[str, Any]:
+        pc_idx = _resolve_byte_param(pc, "pc")
+        return await service.fetch_instruction(pc_idx, sync_mode=sync_mode)
+
+    @app.post("/mem/read")
+    async def isa_mem_read(req: MemReadRequest) -> dict[str, Any]:
+        addr_int = _resolve_byte_param(req.addr, "addr")
+        res = await service.read_byte(addr_int, sync_mode=req.sync_mode)
+        return {
+            "data": res["hex"],
+            "addr": BYTE_TO_HEX[addr_int],
+            "stale_read": res["stale_read"],
+            "snapshot_id": res["snapshot_id"],
+            "seq": res["seq"],
+            "error": None,
+            "failover_mock": res["failover_mock"],
+        }
+
+    @app.post("/mem/write")
+    async def isa_mem_write(req: MemWriteRequest) -> dict[str, Any]:
+        addr_int = _resolve_byte_param(req.addr, "addr")
+        data_int = _resolve_byte_param(req.data, "data")
+        res = await service.write_byte(addr_int, data_int, sync_mode=req.sync_mode)
+        return {
+            "ok": True,
+            "data": res["hex"],
+            "addr": BYTE_TO_HEX[addr_int],
+            "snapshot_id": res["snapshot_id"],
+            "seq": res["seq"],
+            "error": None,
+            "failover_mock": res["failover_mock"],
+        }
+
+    @app.post("/mem/reset")
+    async def isa_mem_reset(req: MemResetRequest | None = Body(default=None)) -> dict[str, Any]:
+        res = await service.init_ram(sync_mode=req.sync_mode if req else None)
+        return {"ok": True, "error": None, **res}
+
+    @app.post("/rom/load")
+    async def isa_rom_load(req: RomLoadRequest) -> dict[str, Any]:
+        flat_bytes: list[int] = []
+        for idx, word in enumerate(req.words):
+            if len(word) != 2:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Instruction word at index {idx} must have 2 bytes, got {word!r}",
+                )
+            flat_bytes.append(_resolve_byte_param(word[0], f"words[{idx}][0]"))
+            flat_bytes.append(_resolve_byte_param(word[1], f"words[{idx}][1]"))
+        res = await service.flash_bytes(flat_bytes, target="rom", sync_mode=req.sync_mode)
+        return {"ok": True, "words_loaded": len(req.words), "error": None, **res}
+
+    @app.get("/mem/ram")
+    async def isa_mem_ram(
+        sync_mode: Literal["SYNC", "ASYNC"] | None = Query(None),
+    ) -> dict[str, Any]:
+        effective_mode = service._effective_sync_mode(sync_mode)
+        dump = await service.dump_bank(
+            bank="ram",
+            cached=(effective_mode == "SYNC"),
+            sync_mode=sync_mode,
+        )
+        return {
+            "ram": dump["hex"][:32],
+            "bank_size": dump["bank_size"],
+            "snapshot_id": dump["snapshot_id"],
+            "seq": dump["seq"],
+            "stale_read": dump["stale_read"],
+            "error": None,
+            "failover_mock": dump["failover_mock"],
+        }
 
     @app.get("/mem/{addr}")
     async def mem_read(addr: int) -> dict[str, Any]:
@@ -1453,5 +1644,5 @@ app = create_app()
 if __name__ == "__main__":
     import uvicorn
 
-    port = int(os.environ.get("SPOTIFY_MEM_PORT", "5001"))
+    port = int(os.environ.get("SPOTIFY_MEM_PORT", "8003"))
     uvicorn.run(app, host="0.0.0.0", port=port)

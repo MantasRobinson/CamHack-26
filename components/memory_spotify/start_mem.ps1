@@ -1,6 +1,6 @@
 param(
     [switch]$Mock,
-    [int]$Port = 5001,
+    [int]$Port = 8003,
     [string]$BindHost = "0.0.0.0"
 )
 

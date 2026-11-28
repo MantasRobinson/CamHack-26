@@ -30,15 +30,24 @@ class LiveMemory(HttpComponent):
             raise CuError("SUBSYSTEM_DOWN", f"memory fetch {pc}: bad word {word!r}")
         return _byte(word[0], "word"), _byte(word[1], "word")
 
-    def read(self, addr: str) -> str:
-        return _byte(self.request("POST", "/mem/read", frame("SPOTIFY_RAM", "READ", addr=addr))
-                     .get("data"), f"RAM[{addr}]")  # fmt: skip
+    def read(self, addr: str, sync_mode: str = "SYNC") -> str:
+        return _byte(
+            self.request("POST", "/mem/read", frame("SPOTIFY_RAM", "READ", addr=addr, sync_mode=sync_mode)).get("data"),
+            f"RAM[{addr}]",
+        )
 
-    def write(self, addr: str, data: str) -> None:
-        self.request("POST", "/mem/write", frame("SPOTIFY_RAM", "WRITE", addr=addr, data=data))
+    def write(self, addr: str, data: str, sync_mode: str = "SYNC") -> None:
+        self.request(
+            "POST",
+            "/mem/write",
+            frame("SPOTIFY_RAM", "WRITE", addr=addr, data=data, sync_mode=sync_mode),
+        )
 
-    def read_ram(self) -> list[str]:
-        return [self.read(a) for a in isa.RAM_ADDRS]
+    def read_ram(self, sync_mode: str = "SYNC") -> list[str]:
+        ram = self.request("GET", f"/mem/ram?sync_mode={sync_mode}").get("ram")
+        if not isinstance(ram, list) or len(ram) != len(isa.RAM_ADDRS):
+            raise CuError("SUBSYSTEM_DOWN", f"memory /mem/ram: expected {len(isa.RAM_ADDRS)} bytes")
+        return [_byte(b, f"RAM[{a}]") for a, b in zip(isa.RAM_ADDRS, ram, strict=True)]
 
     def reset(self) -> None:
         self.request("POST", "/mem/reset", frame("SPOTIFY_RAM", "WRITE"))

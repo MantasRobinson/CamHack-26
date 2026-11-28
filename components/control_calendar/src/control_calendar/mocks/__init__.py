@@ -38,21 +38,21 @@ class MockMemory:
             raise CuError("BAD_ADDRESS", f"no instruction at PC {pc}")
         return word
 
-    def read(self, addr: str) -> str:
+    def read(self, addr: str, sync_mode: str = "SYNC") -> str:
         self._wait()
         with self._lock:
             if addr not in self._ram:
                 raise CuError("BAD_ADDRESS", f"RAM has no address {addr}")
             return self._ram[addr]
 
-    def write(self, addr: str, data: str) -> None:
+    def write(self, addr: str, data: str, sync_mode: str = "SYNC") -> None:
         self._wait()
         with self._lock:
             if addr not in self._ram or isa.canonical(data) is None:
                 raise CuError("BAD_ADDRESS", f"cannot write {data!r} to RAM {addr}")
             self._ram[addr] = isa.canonical(data)
 
-    def read_ram(self) -> list[str]:
+    def read_ram(self, sync_mode: str = "SYNC") -> list[str]:
         with self._lock:
             return [self._ram[a] for a in isa.RAM_ADDRS]
 
@@ -94,11 +94,11 @@ class MockDisk:
         with self._lock:
             self._sector = value
 
-    def read_data(self) -> str:
+    def read_data(self, sync_mode: str = "SYNC") -> str:
         with self._lock:
             return self._data.get(self._sector, isa.ZERO)
 
-    def write_data(self, value: str) -> None:
+    def write_data(self, value: str, sync_mode: str = "SYNC") -> None:
         with self._lock:
             self._data[self._sector] = value
 
@@ -127,7 +127,7 @@ class MockInput:
         with self._lock:
             return self._ready
 
-    def read(self) -> str:
+    def read(self, sync_mode: str = "SYNC") -> str:
         with self._lock:
             self._ready = False
             return self._latch
