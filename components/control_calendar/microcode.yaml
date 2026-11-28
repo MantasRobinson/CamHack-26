@@ -1,0 +1,172 @@
+# OoS-8 Decoder ROM: build source for the Google Calendar microcode grid.
+#
+# scripts/setup_calendar.py writes these 64 cells (16 opcodes x 4 flag columns) into the
+# "OoS-8 Decoder ROM" calendar. At run time the control unit NEVER reads this file: every decode
+# reads its cell fresh from Calendar.
+#
+# Each row: opcode, mnemonic, unit (sets the colour), title, micro (one micro-op per line).
+# `columns` overrides the micro program for some flag columns (only JZ and JN have it).
+# Column keys: Z0N0 (Mon 2001-01-01), Z1N0 (Tue), Z0N1 (Wed), Z1N1 (Thu).
+
+colors:          # Google Calendar event colorId per unit
+  nop: "8"       # Graphite
+  ram: "2"       # Sage: Spotify RAM moves
+  alu: "9"       # Blueberry: Maps ALU
+  jump: "5"      # Banana
+  io: "6"        # Tangerine: input / output
+  disk: "3"      # Grape: Lichess disk
+  halt: "11"     # Tomato
+
+rows:
+  - opcode: "0x0"
+    mnemonic: NOP
+    unit: nop
+    title: "NOP · PC+1"
+    micro:
+      - PC_INC
+
+  - opcode: "0x1"
+    mnemonic: LDI
+    unit: ram
+    title: "LDI Rd,imm · Spotify RAM"
+    micro:
+      - LOAD_IMM A
+      - MEM_WRITE RD A
+      - PC_INC
+
+  - opcode: "0x2"
+    mnemonic: LD
+    unit: ram
+    title: "LD Rd,addr · Spotify RAM / MMIO"
+    micro:
+      - MEM_READ A ADDR
+      - MEM_WRITE RD A
+      - PC_INC
+
+  - opcode: "0x3"
+    mnemonic: ST
+    unit: ram
+    title: "ST Rs,addr · Spotify RAM / MMIO"
+    micro:
+      - MEM_READ A RD
+      - MEM_WRITE ADDR A
+      - PC_INC
+
+  - opcode: "0x4"
+    mnemonic: LDP
+    unit: ram
+    title: "LDP Rd,Rs · Rd <- M[Rs]"
+    micro:
+      - MEM_READ A RS
+      - MEM_READ B @A
+      - MEM_WRITE RD B
+      - PC_INC
+
+  - opcode: "0x5"
+    mnemonic: STP
+    unit: ram
+    title: "STP Rd,Rs · M[Rd] <- Rs"
+    micro:
+      - MEM_READ A RD
+      - MEM_READ B RS
+      - MEM_WRITE @A B
+      - PC_INC
+
+  - opcode: "0x6"
+    mnemonic: ADD
+    unit: alu
+    title: "ADD Rd,Rs · Maps ADD · Z C"
+    micro:
+      - MEM_READ A RD
+      - MEM_READ B RS
+      - ALU ADD A B -> Y
+      - MEM_WRITE RD Y
+      - FLAGS_WRITE
+      - PC_INC
+
+  - opcode: "0x7"
+    mnemonic: SUB
+    unit: alu
+    title: "SUB Rd,Rs · Maps SUB · Z N"
+    micro:
+      - MEM_READ A RD
+      - MEM_READ B RS
+      - ALU SUB A B -> Y
+      - MEM_WRITE RD Y
+      - FLAGS_WRITE
+      - PC_INC
+
+  - opcode: "0x8"
+    mnemonic: CMP
+    unit: alu
+    title: "CMP Rd,Rs · Maps CMP · Z N"
+    micro:
+      - MEM_READ A RD
+      - MEM_READ B RS
+      - ALU CMP A B -> Y
+      - FLAGS_WRITE
+      - PC_INC
+
+  - opcode: "0x9"
+    mnemonic: JMP
+    unit: jump
+    title: "JMP addr · PC <- addr"
+    micro:
+      - PC_LOAD ADDR
+
+  - opcode: "0xA"
+    mnemonic: JZ
+    unit: jump
+    title: "JZ addr · Z=0: fall through"
+    micro:
+      - PC_INC
+    columns:
+      Z1N0: {title: "JZ addr · Z=1: TAKEN", micro: [PC_LOAD ADDR]}
+      Z1N1: {title: "JZ addr · Z=1: TAKEN", micro: [PC_LOAD ADDR]}
+
+  - opcode: "0xB"
+    mnemonic: JN
+    unit: jump
+    title: "JN addr · N=0: fall through"
+    micro:
+      - PC_INC
+    columns:
+      Z0N1: {title: "JN addr · N=1: TAKEN", micro: [PC_LOAD ADDR]}
+      Z1N1: {title: "JN addr · N=1: TAKEN", micro: [PC_LOAD ADDR]}
+
+  - opcode: "0xC"
+    mnemonic: IN
+    unit: io
+    title: "IN Rd · input latch · IRQ=0"
+    micro:
+      - DEV_READ input -> A
+      - MEM_WRITE RD A
+      - FLAGS_WRITE
+      - PC_INC
+
+  - opcode: "0xD"
+    mnemonic: OUT
+    unit: io
+    title: "OUT Rs · Strava"
+    micro:
+      - MEM_READ A RD
+      - DEV_WRITE output A
+      - PC_INC
+
+  - opcode: "0xE"
+    mnemonic: DSK
+    unit: disk
+    title: "DSK Rd,mode · Lichess"
+    micro:
+      - "?MODE=0x00 DEV_READ disk -> A"
+      - "?MODE=0x00 MEM_WRITE RD A"
+      - "?MODE=0x01 MEM_READ A RD"
+      - "?MODE=0x01 DEV_WRITE disk A"
+      - PC_INC
+
+  - opcode: "0xF"
+    mnemonic: HLT
+    unit: halt
+    title: "HLT · stop"
+    micro:
+      - HALT

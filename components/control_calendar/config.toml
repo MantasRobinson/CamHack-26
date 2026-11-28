@@ -1,0 +1,22 @@
+# GCAL_CU configuration. CLI flags override these; env CU_PORT overrides port.
+
+[cu]
+port = 8000
+sync_mode = "SYNC"        # SYNC | ASYNC
+clock = "manual"          # manual | wikipedia
+trace_scale = 60.0        # calendar seconds per real second (1 s -> 1 min)
+trace_start = "2001-01-08"
+mock = []                 # any of "memory", "disk", "input", "output"
+mock_latency_s = 0.0      # per mock-memory access; > 0 makes ASYNC races easier to see
+
+[urls]
+alu = "http://localhost:8002"
+memory = "http://localhost:8003"
+disk = "http://localhost:8004"
+input = "http://localhost:8005"
+output = "http://localhost:8006"
+
+[calendar]
+credentials = "secrets/credentials.json"
+token = "secrets/token.json"
+ids = "secrets/calendars.json"
