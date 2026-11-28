@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 RTL = HERE.parent / "rtl"
 sys.path.insert(0, str(HERE.parents[1] / "src"))
 
-from gpu_sheets.gpu import HEIGHT, OPS, WIDTH, GpuEmulator  # noqa: E402
+from gpu_sheets.gpu import HEIGHT, NTILES, OPS, WIDTH, GpuEmulator  # noqa: E402
 
 YOSYS = (shutil.which("yowasp-yosys")
          or shutil.which("yowasp-yosys", path=str(Path(sys.executable).parent)) or "")
@@ -34,7 +34,7 @@ CLKS_PER_BIT = 4
 
 
 def frame(op: str | int, args=()) -> bytes:
-    opcode = op if isinstance(op, int) else (OPS[op][0] if op in OPS else {"SETMODE": 0x0E, "DUMP": 0x0F}[op])
+    opcode = op if isinstance(op, int) else (OPS[op][0] if op in OPS else {"SETMODE": 0x0E, "DUMP": 0x0F, "TDUMP": 0x0D}[op])
     a = (list(args) + [0] * 5)[:5]
     body = [opcode] + a
     return bytes([0xA5] + body + [sum(body) & 0xFF])
@@ -51,7 +51,7 @@ def run_hardware(frames: list[bytes], expected_bytes: int, workdir: Path,
     """Yosys turns the Verilog into a C++ simulation (CXXRTL), zig compiles it, we run it."""
     workdir.mkdir(parents=True, exist_ok=True)
     # the WebAssembly Yosys can only see files under its working directory
-    for src in (RTL / "font.mem", RTL / "decimal.mem", RTL / "uart.v", RTL / "gpu_core.v",
+    for src in (RTL / "font.mem", RTL / "decimal.mem", RTL / "tiles.mem", RTL / "uart.v", RTL / "gpu_core.v",
                 RTL / "video.v", RTL / "top_basys3.v", HERE / "tb_top.v", HERE / main):
         shutil.copy(src, workdir / src.name)
     data = len(frames).to_bytes(2, "big") + b"".join(frames)
@@ -86,38 +86,54 @@ def run_hardware(frames: list[bytes], expected_bytes: int, workdir: Path,
 
 def script() -> list[tuple[str, list[int]]]:
     """Every command, including text wrap, scrolling, single buffering and an unknown op."""
-    cmds = [("CLEAR", [1]), ("PUTC", [ord("H")]), ("PUTC", [ord("i")]), ("PUTC", [10]),
+    # tile map: walls round the edge, an empty playfield, a snake, food, a bad byte, clipping
+    tiles = [("TFILL", [0x80, 16, 8, 0x04]), ("TFILL", [0x91, 14, 6, 0x00]),
+             ("TILE", [0xA3, 0x01]), ("TILE", [0xA4, 0x01]), ("TILE", [0xA5, 0x02]),
+             ("TILE", [0xA8, 0x03]), ("TILE", [0xB2, 0x10]), ("TILE", [0xC2, 0xF0]),
+             ("TILE", [0xC3, 0xFF]), ("TILE", [0xD7, 0x77]), ("TFILL", [0xEE, 5, 5, 0x03]),
+             ("TFILL", [0x9A, 0, 3, 0x04])]                               # zero width: nothing
+    cmds = [("CLEAR", [1])] + tiles + [("PUTC", [ord("H")]), ("PUTC", [ord("i")]), ("PUTC", [10]),
             ("PUTN", [42]), ("COLOR", [10]), ("PUTC", [ord(" ")]), ("PUTN", [7]),
             ("LINE", [0, 23, 63, 12, 12]), ("LINE", [60, 0, 50, 20, 13]),
             ("RECT", [40, 2, 10, 5, 4]), ("CHAR", [52, 9, ord("Z"), 15]), ("PIXEL", [63, 0, 11])]
     cmds += [("PUTC", [ord(c)]) for c in "OUT OF SYNC!"]          # wraps after 10 columns
     cmds += [("PUTC", [10]), ("PUTC", [ord("8")]), ("FLIP", [])]  # third line -> scroll
     cmds += [("SETMODE", [0]), ("PIXEL", [0, 0, 14]), ("RECT", [30, 20, 70, 9, 5])]  # clipped
+    cmds += [("TILE", [0xFF, 0x03]), ("TFILL", [0x80, 3, 1, 0x02])]   # single-buffered tiles
     return cmds
 
 
-def emulate(cmds) -> list[list[int]]:
+def emulate_gpu(cmds) -> GpuEmulator:
     g = GpuEmulator()
     for op, args in cmds:
         if op == "SETMODE":
             g.set_sync_mode("SYNC" if args[0] else "ASYNC")
         else:
             g.execute(op, args)
-    return g.framebuffer()
+    return g
+
+
+def emulate(cmds) -> list[list[int]]:
+    return emulate_gpu(cmds).framebuffer()
 
 
 @pytest.mark.skipif(not (YOSYS and HAVE_ZIG), reason="needs: pip install yowasp-yosys ziglang")
 def test_verilog_gpu_matches_emulator(tmp_path):
     cmds = script()
-    frames = [frame(op, args) for op, args in cmds] + [frame(0x55), frame("DUMP")]  # 0x55: unknown op
-    got = run_hardware(frames, 3 * (len(cmds) + 1) + WIDTH * HEIGHT // 2, tmp_path)
+    frames = [frame(op, args) for op, args in cmds]
+    frames += [frame(0x55), frame("TILE", [0x10, 0x04]), frame("TFILL", [0x7F, 2, 2, 0x04])]
+    frames += [frame("TDUMP"), frame("DUMP")]   # 0x55: unknown op; 0x10, 0x7F: not tile addresses
+    n_acks = 3 * (len(cmds) + 3)
+    got = run_hardware(frames, n_acks + NTILES + WIDTH * HEIGHT // 2, tmp_path)
 
-    acks, dump = got[:3 * (len(cmds) + 1)], got[3 * (len(cmds) + 1):]
+    acks, tdump, dump = got[:n_acks], got[n_acks:n_acks + NTILES], got[n_acks + NTILES:]
     want_acks = []
     for op, _ in cmds:
         want_acks += [0x5A, OPS[op][0] if op in OPS else 0x0E, 0]
     want_acks += [0x5A, 0x55, 1]                                    # unknown opcode -> status 1
+    want_acks += [0x5A, 0x0B, 3, 0x5A, 0x0C, 3]                     # bad tile address -> status 3
     assert acks == want_acks
+    assert tdump == emulate_gpu(cmds).tile_map(), "tile memory differs from the emulator"
     assert len(dump) == WIDTH * HEIGHT // 2, f"dump has {len(dump)} bytes"
 
     pixels = [n for byte in dump for n in (byte >> 4, byte & 15)]

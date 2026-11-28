@@ -10,6 +10,12 @@ so 10 columns x 3 rows, with a terminal-style cursor (PUTC) and scrolling.
 Double buffering: in SYNC mode drawing goes to the back buffer and FLIP presents it;
 in ASYNC mode drawing goes straight to the visible buffer, so a half-drawn frame can be
 seen (tearing).
+
+Tile map: 128 tile bytes at CPU addresses 0x80..0xFF, 16 columns x 8 rows of 4x3-pixel
+tiles covering the whole screen. Address 0x80 + row*16 + col: high nibble 8..F = row 0..7,
+low nibble = column. TILE/TFILL store the byte in tile memory and paint the tile's colour
+(TILE_COLOURS) into the drawing target, so it follows the same buffering as other drawing.
+Tile memory is memory, not picture: CLEAR and text scrolling don't change it.
 """
 
 from __future__ import annotations
@@ -29,8 +35,19 @@ OPS = {  # name -> (opcode, number of arguments)
     "NOP": (0x00, 0), "CLEAR": (0x01, 1), "PIXEL": (0x02, 3), "LINE": (0x03, 5),
     "RECT": (0x04, 5), "CHAR": (0x05, 4), "PUTC": (0x06, 1), "PUTN": (0x07, 1),
     "COLOR": (0x08, 1), "CURSOR": (0x09, 2), "FLIP": (0x0A, 0),
+    "TILE": (0x0B, 2), "TFILL": (0x0C, 4),
 }
+TILE_OPS = ("TILE", "TFILL")
 DEFAULT_FG = 14  # yellow
+
+TILE_BASE, TILE_COLS, TILE_ROWS, TILE_W, TILE_H = 0x80, 16, 8, 4, 3
+NTILES = TILE_COLS * TILE_ROWS
+# tile byte -> palette colour. Snake: empty, body (by the heading it left in: right, left,
+# down, up), head, food, wall. Anything else is magenta so a bad byte is visible.
+TILE_COLOURS = [5] * 256
+TILE_COLOURS[0x00], TILE_COLOURS[0x01], TILE_COLOURS[0xFF] = 0, 2, 10
+TILE_COLOURS[0x10], TILE_COLOURS[0xF0] = 3, 11
+TILE_COLOURS[0x02], TILE_COLOURS[0x03], TILE_COLOURS[0x04] = 14, 12, 7
 
 
 class GpuError(Exception):
@@ -53,6 +70,7 @@ class GpuEmulator:
         self.fg = DEFAULT_FG
         self.frames = 0
         self.executed = 0
+        self.tiles = [0] * NTILES
         self._lock = threading.Lock()
 
     @property
@@ -65,6 +83,10 @@ class GpuEmulator:
     def framebuffer(self) -> list[list[int]]:
         with self._lock:
             return [row[:] for row in self.front]
+
+    def tile_map(self) -> list[int]:
+        with self._lock:
+            return self.tiles[:]
 
     def execute(self, op: str, args: list[int]) -> bool:
         """Run one command. Returns True if the visible picture may have changed."""
@@ -157,6 +179,23 @@ class GpuEmulator:
         self.front = [row[:] for row in self.back]
         self.frames += 1
 
+    def _set_tile(self, row, col, value):
+        self.tiles[row * TILE_COLS + col] = value & 255
+        self._rect(col * TILE_W, row * TILE_H, TILE_W, TILE_H, TILE_COLOURS[value & 255])
+
+    def _tile(self, addr, value):
+        if not TILE_BASE <= addr < TILE_BASE + NTILES:
+            raise GpuError(f"BAD_ADDRESS: tile address {addr:#04x} is not in 0x80..0xFF")
+        self._set_tile((addr - TILE_BASE) // TILE_COLS, (addr - TILE_BASE) % TILE_COLS, value)
+
+    def _tfill(self, addr, w, h, value):  # w x h tiles from addr, clipped at the map's edges
+        if not TILE_BASE <= addr < TILE_BASE + NTILES:
+            raise GpuError(f"BAD_ADDRESS: tile address {addr:#04x} is not in 0x80..0xFF")
+        r0, c0 = (addr - TILE_BASE) // TILE_COLS, (addr - TILE_BASE) % TILE_COLS
+        for row in range(r0, min(r0 + h, TILE_ROWS)):
+            for col in range(c0, min(c0 + w, TILE_COLS)):
+                self._set_tile(row, col, value)
+
 
 class FpgaGpu:
     """Placeholder for the real board: sends the same commands over UART.
@@ -164,6 +203,7 @@ class FpgaGpu:
     Wire format (see docs/interfaces/gpu_sheets.md): 8-byte frames
     [0xA5, opcode, a, b, c, d, e, checksum] and a 3-byte ack [0x5A, opcode, status].
     Framebuffer readback: opcode 0x0F returns WIDTH*HEIGHT nibbles packed 2 per byte.
+    Tile readback: opcode 0x0D returns the 128 tile bytes. Neither has an ack.
     """
     name = "fpga"
 
@@ -177,6 +217,7 @@ class FpgaGpu:
         self.frames = self.executed = 0
         self.double_buffer = True
         self._fb = blank()
+        self._tiles = [0] * NTILES
         self._lock = threading.Lock()
 
     @property
@@ -193,6 +234,8 @@ class FpgaGpu:
         frame = bytes([0xA5] + body + [sum(body) & 0xFF])
         self.ser.write(frame)
         ack = self.ser.read(3)
+        if len(ack) == 3 and ack[0] == 0x5A and ack[1] == opcode and ack[2] == 3:
+            raise GpuError(f"BAD_ADDRESS: the FPGA rejected tile address {a[0]:#04x}")
         if len(ack) != 3 or ack[0] != 0x5A or ack[1] != opcode or ack[2] != 0:
             raise GpuError(f"bad ack from FPGA for opcode {opcode:#04x}: {ack!r}")
 
@@ -212,3 +255,12 @@ class FpgaGpu:
                 px = [n for byte in raw for n in (byte >> 4, byte & 15)]
                 self._fb = [px[r * WIDTH:(r + 1) * WIDTH] for r in range(HEIGHT)]
             return [row[:] for row in self._fb]
+
+    def tile_map(self) -> list[int]:
+        with self._lock:
+            self.ser.write(bytes([0xA5, 0x0D, 0, 0, 0, 0, 0, 0x0D]))
+            raw = self.ser.read(NTILES)
+            if len(raw) != NTILES:
+                raise GpuError(f"TDUMP returned {len(raw)} of {NTILES} tile bytes")
+            self._tiles = list(raw)
+            return self._tiles[:]

@@ -12,7 +12,7 @@ import requests
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from gpu_sheets.font import ROM  # noqa: E402
-from gpu_sheets.gpu import HEIGHT, WIDTH, GpuEmulator, GpuError  # noqa: E402
+from gpu_sheets.gpu import HEIGHT, TILE_COLOURS, WIDTH, GpuEmulator, GpuError  # noqa: E402
 from gpu_sheets.service import GpuService, make_handler  # noqa: E402
 from gpu_sheets.sheets import GoogleSheet, MemorySheet  # noqa: E402
 
@@ -121,6 +121,10 @@ class FakeSheetsApi:
             for c, v in enumerate(body["values"][0]):
                 self.cells[("commands", row0, c)] = v
             return {"updates": {"updatedRange": f"commands!A{row0 + 1}:G{row0 + 1}"}}
+        m = re.match(r"/values/tiles!([A-P])(\d)$", rest)
+        if method == "GET" and m:
+            key = ("tiles", int(m.group(2)) - 1, "ABCDEFGHIJKLMNOP".index(m.group(1)))
+            return {"range": rest, "values": [[self.cells[key]]]} if self.cells.get(key) else {"range": rest}
         if method == "GET" and rest.startswith("/values/commands!A2:G"):
             rows = sorted({r for (t, r, c) in self.cells if t == "commands" and r >= 1})
             return {"values": [[self.cells.get(("commands", r, c), "") for c in range(7)] for r in rows]}
@@ -157,7 +161,7 @@ def test_google_sheet_backend_against_fake_api(fake_api):
     api, base = fake_api
     sheet = GoogleSheet("SHEET123", session=requests.Session(), api=base, min_interval_s=0)
     sheet.setup()
-    assert set(api.tabs) == {"commands", "vram"} and api.pixel_size == {"COLUMNS": 16, "ROWS": 16}
+    assert set(api.tabs) == {"commands", "vram", "tiles"} and api.pixel_size == {"COLUMNS": 16, "ROWS": 16}
     assert api.cells[("commands", 0, 0)] == "seq"
     svc = GpuService(sheet, GpuEmulator(), poll_s=0.01, **quiet)
     svc.start()
@@ -197,6 +201,9 @@ class FakeBoard:
         assert len(data) == 8 and data[0] == 0xA5 and (sum(data[1:7]) & 0xFF) == data[7]
         op, args = data[1], list(data[2:7])
         self.frames.append(op)
+        if op == 0x0D:
+            self.out += bytes(self.gpu.tile_map())
+            return
         if op == 0x0E:
             self.gpu.set_sync_mode("SYNC" if args[0] else "ASYNC")
         elif op == 0x0F:
@@ -204,7 +211,11 @@ class FakeBoard:
             self.out += bytes((px[i] << 4) | px[i + 1] for i in range(0, len(px), 2))
             return
         else:
-            self.gpu.execute(self.names[op], args)
+            try:
+                self.gpu.execute(self.names[op], args)
+            except GpuError:                  # the only GPU error left here: a bad tile address
+                self.out += bytes([0x5A, op, 3])
+                return
         self.out += bytes([0x5A, op, 0])
 
     def read(self, n: int) -> bytes:
@@ -218,6 +229,7 @@ def test_fpga_client_speaks_the_uart_protocol():
     g = FpgaGpu.__new__(FpgaGpu)            # skip opening a real serial port
     g.ser, g.port_name, g.frames, g.executed, g.double_buffer = board, "FAKE", 0, 0, True
     g._fb, g._lock = [[0] * WIDTH for _ in range(HEIGHT)], threading.Lock()
+    g._tiles = [0] * 128
     g.set_sync_mode("SYNC")
     for ch in "OK":
         g.execute("PUTC", [ord(ch)])
@@ -225,3 +237,110 @@ def test_fpga_client_speaks_the_uart_protocol():
     fb = g.framebuffer()                      # one DUMP
     assert fb == board.gpu.framebuffer() and lit(fb) > 0
     assert board.frames == [0x0E, 0x06, 0x06, 0x0A, 0x0F]
+    g.execute("TILE", [0x95, 0x04])
+    assert g.tile_map()[0x15] == 0x04 and board.frames[-1] == 0x0D
+    with pytest.raises(GpuError, match="BAD_ADDRESS"):
+        g.execute("TILE", [0x10, 0x04])
+
+
+# ---- tile map ------------------------------------------------------------------------
+
+def tile_pixels(fb, addr):
+    i = addr - 0x80
+    return {fb[(i // 16) * 3 + dy][(i % 16) * 4 + dx] for dy in range(3) for dx in range(4)}
+
+
+def test_tile_stores_the_byte_and_paints_its_colour():
+    g = GpuEmulator()
+    g.set_sync_mode("ASYNC")
+    g.execute("TILE", [0x95, 0x04])                     # row 1, column 5: a wall
+    assert g.tile_map()[0x15] == 0x04
+    assert tile_pixels(g.framebuffer(), 0x95) == {TILE_COLOURS[0x04]} == {7}
+    g.execute("TILE", [0xFF, 0x77])                     # last tile; no colour for 0x77
+    assert tile_pixels(g.framebuffer(), 0xFF) == {5} and g.framebuffer()[23][63] == 5
+    g.execute("CLEAR", [0])                             # pictures clear, tile memory doesn't
+    assert g.tile_map()[0x15] == 0x04 and lit(g.framebuffer()) == 0
+    for addr in (0x00, 0x7F):
+        with pytest.raises(GpuError, match="BAD_ADDRESS"):
+            g.execute("TILE", [addr, 1])
+
+
+def test_tfill_clips_at_the_edges_and_follows_double_buffering():
+    g = GpuEmulator()
+    assert g.execute("TFILL", [0xEE, 5, 5, 0x03]) is False   # SYNC: back buffer only
+    t = g.tile_map()
+    filled = [i for i in range(128) if t[i]]
+    assert filled == [0x6E, 0x6F, 0x7E, 0x7F]                 # clipped to 2 x 2, no wrap
+    assert lit(g.framebuffer()) == 0
+    g.execute("FLIP", [])
+    assert tile_pixels(g.framebuffer(), 0xFF) == {12}
+    g.execute("TFILL", [0x80, 0, 8, 0x04])                    # zero width: nothing
+    assert g.tile_map()[0] == 0
+
+
+def test_vram_read_is_a_barrier_in_sync_and_can_be_stale_in_async():
+    sheet = MemorySheet()
+    svc = GpuService(sheet, GpuEmulator(), poll_s=0.01, **quiet)   # worker not started yet
+    svc.submit("TILE", [0xA5, 0x02], sync_mode="ASYNC")
+    assert svc.read_tile(0xA5, sync_mode="ASYNC") == 0x00         # stale: not in the Sheet yet
+    svc.start()
+    assert svc.read_tile(0xA5, sync_mode="SYNC") == 0x02          # waited for the write-back
+    assert sheet.tiles[0x25] == "0x02" and svc.state()["tiles"][0x25] == 0x02
+    sheet.tiles[0x26] = "0x04"                                    # someone edits the Sheet
+    assert svc.read_tile(0xA6, sync_mode="SYNC") == 0x04
+    with pytest.raises(ValueError):
+        svc.submit("TFILL", [0x20, 1, 1, 4], sync_mode="SYNC")
+
+
+def test_vram_http_endpoints():
+    sheet = MemorySheet()
+    svc = GpuService(sheet, GpuEmulator(), poll_s=0.01, **quiet)
+    svc.start()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(svc))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    ok = requests.post(url + "/gpu", json={"op": "TILE", "args": ["0x95", "0x03"], "sync_mode": "SYNC"})
+    assert ok.status_code == 200 and ok.json()["gpu"]["status"] == "done"
+    r = requests.post(url + "/vram/read", json={"addr": "0x95", "sync_mode": "SYNC", "src": "GCAL_CU"})
+    assert r.status_code == 200 and r.json()["data"] == "0x03" and r.json()["dst"] == "GCAL_CU"
+    bad = requests.post(url + "/gpu", json={"op": "TILE", "args": ["0x10", "0x03"]})
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "BAD_ADDRESS"
+    bad = requests.post(url + "/vram/read", json={"addr": "0x21"})
+    assert bad.status_code == 400 and bad.json()["error"]["code"] == "BAD_ADDRESS"
+    sheet.tiles[0x15] = "wall"                                     # not a byte
+    bad = requests.post(url + "/vram/read", json={"addr": "0x95", "sync_mode": "ASYNC"})
+    assert bad.status_code == 502 and bad.json()["error"]["code"] == "BAD_TILE"
+    srv.shutdown()
+
+
+def test_google_sheet_tiles_tab_against_fake_api(fake_api):
+    api, base = fake_api
+    sheet = GoogleSheet("SHEET123", session=requests.Session(), api=base, min_interval_s=0)
+    sheet.setup()
+    svc = GpuService(sheet, GpuEmulator(), poll_s=0.01, **quiet)
+    svc.start()
+    assert svc.submit("TFILL", [0x80, 16, 1, 0x04], sync_mode="SYNC")["status"] == "done"
+    assert api.cells[("tiles", 0, 15)] == "0x04" and api.cells[("tiles", 1, 0)] == "0x00"
+    assert svc.read_tile(0x8F, sync_mode="SYNC") == 0x04           # P1, read from the Sheet
+    api.cells[("tiles", 7, 0)] = "0x03"                            # a hand edit to A8
+    assert svc.read_tile(0xF0, sync_mode="SYNC") == 0x03
+
+
+def test_fresh_google_sheet_tiles_tab_is_valid_before_any_tile_command(fake_api):
+    _, base = fake_api
+    sheet = GoogleSheet("SHEET123", session=requests.Session(), api=base, min_interval_s=0)
+    sheet.setup()
+    svc = GpuService(sheet, GpuEmulator(), poll_s=0.01, **quiet)
+    svc.start()                                                   # publishes the tile memory
+    assert svc.read_tile(0xA5, sync_mode="SYNC") == 0x00
+
+
+def test_command_rows_typed_by_hand():
+    sheet = MemorySheet()
+    svc = GpuService(sheet, GpuEmulator(), poll_s=0.01, **quiet)
+    svc.set_mode("ASYNC")
+    sheet.rows.append(["", "tile", "0x95, 4", "queued", "", "", "a judge"])   # no seq, hex args
+    sheet.rows.append(["", "TILE", "0x95,oops", "queued", "", "", ""])         # bad arg
+    assert svc.poll_once() == 2                                   # handled, worker not killed
+    assert sheet.rows[1][3] == "done" and sheet.rows[2][3].startswith("error")
+    assert svc.read_tile(0x95, sync_mode="SYNC") == 0x04
