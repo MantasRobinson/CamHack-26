@@ -1,75 +1,122 @@
-# OOS-8 instruction set (v0.1)
+# OoS-8 ISA v1 (canonical)
 
-The Out-of-Sync Computer is an 8-bit accumulator machine.
+This is the single source of truth for the instruction set. The control unit
+([interfaces/control_unit.md](interfaces/control_unit.md)) decodes it through a microcode grid in
+Google Calendar; the arithmetic is done by the Google Maps ALU ([interfaces/alu.md](interfaces/alu.md)).
 
-- **Registers:** `A` (accumulator), `PC` (program counter), and the flags `Z` (zero) and `C` (carry/borrow).
-- **Memory:** program and data share one address space (von Neumann), stored in Spotify playlists by `memory_spotify`: 0x00–0x2F (bank 0, 48 bytes), plus optional bank 1 at 0x30–0x5F. The registers `A`, `PC` and `FLAGS` are proposed at 0x2D–0x2F (see [architecture.md](architecture.md) §1).
-- **Instructions:** always **2 bytes**, `[opcode][operand]`. After a non-jump instruction, `PC` always moves by 2. Instructions with no operand store 0 in the operand byte.
-- **Arithmetic:** all values are bytes and wrap mod 256.
+## Words and instructions
+
+- Words are 8-bit unsigned. On the bus they are hex strings `"0x00"`..`"0xFF"`.
+- Instructions are 16 bits (2 bytes):
+  - Byte 0 = `[opcode:4][r:4]`. `r` is a register 0..3; 4..F is invalid (`BAD_REGISTER`).
+  - Byte 1 = `imm8`, `addr8`, a second register (`0x00`..`0x03`) or a mode, depending on the opcode.
+- Fields are split by fixed tables on the hex string (`"0x61"` → opcode `6`, register `R1`), never by
+  shifts or masks.
+
+## Registers and memory map
+
+| Address | Name | Notes |
+|---------|------|-------|
+| 0x00..0x03 | R0..R3 | general registers, stored in RAM |
+| 0x04 | PC | counts **instructions**; ROM holds instruction k at tracks 4k..4k+3 (the memory component resolves that) |
+| 0x05 | SP | reserved; no stack ops in v1 |
+| 0x06 | FLAGS | bit0 Z, bit1 N, bit2 C, bit3 IRQ |
+| 0x07 | scratch | |
+| 0x08..0x1F | RAM | general data |
+| 0x20 | input latch | MMIO, read |
+| 0x21 | output port | MMIO, write |
+| 0x22 | disk sector | MMIO, read/write |
+| 0x23 | disk data | MMIO, read/write (the byte at the current sector) |
+
+Program (ROM) and data (RAM) are separate (Harvard): instructions are fetched by PC from the ROM
+playlist, data lives in the RAM playlist. Any other address is `BAD_ADDRESS`.
 
 ## Instructions
 
-| Opcode | Mnemonic | Effect | Flags | Who does the work |
-|---|---|---|---|---|
-| `0x00` | `HALT` | stop | – | control unit |
-| `0x01` | `LOAD x` | A = M[x] | – | Lichess read |
-| `0x02` | `LOADI x` | A = x | – | control unit (copy) |
-| `0x03` | `STORE x` | M[x] = A | – | Lichess write |
-| `0x0F` | `NOP` | nothing | – | – |
-| `0x10` | `ADD x` | A = A + M[x] | Z, C | Maps ALU |
-| `0x11` | `ADDI x` | A = A + x | Z, C | Maps ALU |
-| `0x12` | `SUB x` | A = A − M[x] | Z, C = borrow | Maps ALU |
-| `0x13` | `SUBI x` | A = A − x | Z, C = borrow | Maps ALU |
-| `0x20` | `JMP x` | PC = x | – | control unit |
-| `0x21` | `JZ x` | if Z: PC = x | – | control unit |
-| `0x22` | `JNZ x` | if not Z: PC = x | – | control unit |
-| `0x23` | `JC x` | if C: PC = x | – | control unit |
-| `0x30` | `IN` | A = next input byte (waits) | – | Twitch chat (`TWITCH_IN`) |
-| `0x31` | `OUT` | send A to output | – | Strava |
+| op | mnemonic | byte0 low | byte1 | effect | flags |
+|----|----------|-----------|-------|--------|-------|
+| 0 | `NOP` | - | - | nothing | - |
+| 1 | `LDI Rd, imm` | Rd | imm | Rd ← imm | - |
+| 2 | `LD Rd, addr` | Rd | addr | Rd ← M[addr] (device if 0x20..0x23) | - |
+| 3 | `ST Rs, addr` | Rs | addr | M[addr] ← Rs (device if 0x20..0x23) | - |
+| 4 | `LDP Rd, Rs` | Rd | Rs | Rd ← M[Rs] | - |
+| 5 | `STP Rd, Rs` | Rd | Rs | M[Rd] ← Rs | - |
+| 6 | `ADD Rd, Rs` | Rd | Rs | Rd ← Rd + Rs (Maps ALU) | Z, C; N=0 |
+| 7 | `SUB Rd, Rs` | Rd | Rs | Rd ← Rd − Rs, two's complement | Z, N (N=1 when Rd < Rs: the borrow); C=0 |
+| 8 | `CMP Rd, Rs` | Rd | Rs | as SUB but Rd unchanged | Z, N; C=0 |
+| 9 | `JMP addr` | - | addr | PC ← addr | - |
+| A | `JZ addr` | - | addr | if Z then PC ← addr else PC ← PC+1 | - |
+| B | `JN addr` | - | addr | if N then PC ← addr else PC ← PC+1 | - |
+| C | `IN Rd` | Rd | - | Rd ← input latch; clears IRQ | IRQ=0 |
+| D | `OUT Rs` | Rs | - | output port ← Rs | - |
+| E | `DSK Rd, mode` | Rd | mode | 0x00: Rd ← disk data at current sector; 0x01: disk data ← Rd | - |
+| F | `HLT` | - | - | stop | - |
 
-- **Flags:** only ALU instructions change `Z` and `C`. `LOAD` and `IN` leave them unchanged, so to test a loaded value, use `SUBI 0` first.
-- **Routing:** the opcode's high nibble is its class: `0x0_` memory, `0x1_` ALU, `0x2_` jump, `0x3_` I/O. The control unit can send an instruction to the right app by looking only at that nibble.
-- **Bad opcodes:** an unknown opcode is an **illegal instruction** fault.
-- **ALU semantics:** these are defined by `cpu.isa.alu()`, and the Maps ALU must match them:
-  - `ADD`: `C = 1` if the true sum is > 255.
-  - `SUB`: `C = 1` if the true difference is < 0.
-  - `Z = 1` if the 8-bit result is 0.
+- Unused fields are 0. A jump target `addr` is an instruction index (PC value).
+- Every non-jump instruction ends with PC ← PC+1, performed by the Maps ALU (`ADD PC, 0x01`) and
+  written to 0x04. The ALU's flags from that add are discarded.
+- Flags not listed are unchanged.
+- **N is the borrow / less-than flag; C is the ADD carry only.**
+- **IRQ** mirrors the input device's latch status ("a byte is waiting") whenever the CU writes FLAGS
+  (after ADD, SUB, CMP and IN). IN reads the latch, which clears it, so IRQ=0 afterwards.
 
-## Microcode outline
-Every instruction starts with fetch, `IR = M[PC], M[PC+1]`, and then:
+## Microcode
 
-- **`ALU x`:**
-  1. Send `A` and the operand (`M[x]`, or `x` for immediates) to the Maps ALU (`POST /alu`).
-  2. In SYNC, the ALU confirms the result with two browser windows before replying.
-  3. Copy back `A` and `Z`. For `ADD`, copy `C` as well. For `SUB`, store the ALU's `N` (A < B) as `C`, the borrow.
-  4. `PC += 2`.
-- **`LOAD` / `STORE`:**
-  1. Copy between `A` and Spotify memory.
-  2. In SYNC, wait until the playlist's `snapshot_id` advances (the memory barrier).
-  3. `PC += 2`.
-- **Jumps:** the control unit picks `x` or `PC + 2` based on a flag. This is a choice between two values, not arithmetic.
-- **`IN`:** `READ` from `TWITCH_IN`. In SYNC this waits for a fresh byte from `!in N`, then copies it into `A`.
-- **`OUT`:** copy `A` to `STRAVA_GPU`.
+Each instruction is a short micro-op program stored in one Calendar cell (opcode row × (Z, N)
+column). The control unit executes the lines in order; it holds per-instruction latches `A`, `B`,
+`Y` (values) and `F` (flags), all cleared at the start of every instruction. Operand fields:
+`RD` (register in byte 0), `RS` (register in byte 1), `IMM`, `ADDR`, `MODE` (byte 1).
 
-The PC increment `PC += 2` is arithmetic, so it goes through the Maps ALU (`ADD PC, 2`), or through a committed `NEXT_PC` lookup table as the faster fallback.
+| micro-op | meaning |
+|----------|---------|
+| `MEM_READ <latch> <RD\|RS\|ADDR\|@A>` | latch ← M[src]; registers map to RAM 0x00..0x03; `@A` = address in latch A |
+| `MEM_WRITE <RD\|ADDR\|@A> <latch>` | M[dst] ← latch |
+| `LOAD_IMM <latch>` | latch ← byte 1 |
+| `ALU <ADD\|SUB\|CMP> <latch> <latch> -> <latch>` | Maps ALU; sets F from the ALU's Z, N, C |
+| `FLAGS_WRITE` | FLAGS ← F laid over the FLAGS byte read at fetch, IRQ from the input device; 16-entry table |
+| `DEV_READ <input\|disk> -> <latch>` | read a device |
+| `DEV_WRITE <output\|disk> <latch>` | write a device |
+| `PC_INC` | Maps ALU `ADD(PC, 0x01)` → 0x04; flags discarded |
+| `PC_LOAD ADDR` | 0x04 ← byte 1 |
+| `HALT` | stop |
+
+- A line may start with a guard `?MODE=0x00`: it runs only when byte 1 is exactly that string
+  (used by DSK; any other mode is `BAD_MODE`).
+- `MEM_READ`/`MEM_WRITE` on 0x20..0x23 are routed to the devices by the memory-map table.
+- JZ and JN have no flag test in code: the Z1 (or N1) column's cell says `PC_LOAD ADDR`, the other
+  columns say `PC_INC`. The flags only choose which calendar day is read.
+- The build source is `components/control_calendar/microcode.yaml`; at run time the CU reads only
+  the Calendar.
 
 ## Assembler syntax
-```
-label:  OP operand     ; comment; the operand is 5, 0x1F, or a label
-        .org 0x40      ; continue at this address
-data:   .byte 5, 1     ; raw bytes
-```
 
-## Tools
-```python
-from cpu import assemble, disassemble, run
-image = assemble(open("programs/countdown.asm").read())
-mem.load(image)                       # any chessdisk Memory, including the real Lichess drive
-run(mem).outputs                      # reference emulator → [5, 4, 3, 2, 1, 0]
+```
+label:  OP operands     ; comment. Registers R0..R3; numbers 5 or 0x1F; jump targets may be labels
+        LDI R0, 0x00
+        ADD R1, R0
+        JZ  done
+done:   HLT
 ```
 
-`cpu/reference.py` calculates results in Python. It is the **specification and test oracle**, not the real computer.
+`components/control_calendar/tools/assemble.py` assembles offline to `programs/<name>.json`.
 
-## Example programs
-- `programs/countdown.asm`: 16 bytes, which fit in one Lichess sector.
-- `programs/add_inputs.asm`: reads two numbers from the input and outputs their sum.
+## Changes from the previous draft (v0.1)
+
+- **Machine model**: accumulator `A` → four registers R0..R3 in RAM 0x00..0x03.
+- **Encoding**: byte 0 was an 8-bit opcode with a class high nibble; now `[opcode:4][r:4]`, with
+  16 opcodes `0x0`..`0xF`. All opcode numbers changed (e.g. HALT `0x00` → `HLT` `0xF`).
+- **PC**: was a byte address advancing by 2, at 0x2E; now an instruction index advancing by 1, at
+  0x04. Register/flag addresses moved from 0x2D..0x2F to 0x04..0x06.
+- **Memory**: unified von Neumann (program and data in one playlist) → separate ROM and 32-byte RAM;
+  `.byte` data after code is gone.
+- **Flags**: SUB's borrow was stored in `C`; it is now the ALU's own `N` (C is ADD carry only). `IRQ`
+  added as bit 3. FLAGS layout was bit0 Z, bit1 C; now bit0 Z, bit1 N, bit2 C, bit3 IRQ.
+- **Instructions removed**: `LOAD`/`STORE`/`LOADI` (→ `LD`/`ST`/`LDI` with a register), `ADDI`,
+  `SUBI` (load an immediate into a register first), `JNZ`, `JC`.
+- **Instructions added**: `LDP`, `STP` (register-indirect), `CMP`, `JN`, `DSK`.
+- **I/O**: IN/OUT took no register and went to n8n routes; now `IN Rd`/`OUT Rs` plus memory-mapped
+  I/O at 0x20..0x23. The disk is reachable from programs (0x22/0x23, `DSK`).
+- **Control unit**: n8n → Google Calendar microcode (`GCAL_CU`, port 8000). The ALU was a "Sheets ALU"
+  in an older draft; it is the Google Maps ALU.
+- **Not yet ported**: `cpu/` (reference emulator, assembler) and `chatinput/compiler.py` still emit
+  v0.1; `programs/countdown.asm` and `programs/add_inputs.asm` are v0.1 programs.

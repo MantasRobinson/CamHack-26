@@ -25,69 +25,40 @@ It fits the theme on three levels:
 | ALU | Google Maps |
 | Output | Strava |
 | Input | Twitch livestream chat (YouTube chat or barcode as alternatives) |
-| Control Unit | n8n |
+| Control Unit | Google Calendar |
 | Clock | Wikipedia |
 
 # System Architecture Specification (OoS-8)
 
 ## 1. Machine Overview & Word Geometry
 
-- **Architecture:** OoS-8 v0.1, an 8-bit accumulator machine. The full instruction reference is [isa.md](isa.md), which is the single source of truth. The assembler is `components/memory_spotify/oos8_asm.py` (`cpu/asm.py` is equivalent).
-- **Data word:** 8 bits, unsigned 0–255. Arithmetic wraps mod 256.
-- **Registers:**
-  - `A` (accumulator)
-  - `PC` (program counter)
-  - Flags `Z` (zero) and `C` (carry/borrow)
-- **Instruction format:** fixed 16-bit instructions, 2 bytes each:
-  - Byte 0: `[8-bit OPCODE]`. The high nibble is the class: `0x0_` memory, `0x1_` ALU, `0x2_` jump, `0x3_` I/O.
-  - Byte 1: `[8-bit OPERAND]`, which is an address, an immediate value or a jump target. It is `0x00` when unused.
-  - `PC` advances by 2 after every non-jump instruction.
-- **Von Neumann memory:**
-  - Program and data share one address space. This is the `memory_spotify` default, `MEMORY_LAYOUT=unified`.
-  - The assembler places `.byte` data straight after the code.
-  - A program is loaded by flashing its bytes with `POST /mem/flash`.
-- **Core architectural rule:** glue code (n8n plus thin protocol adapters) only does format transcoding and API routing. It does no arithmetic, stores no persistent state and generates no internal clock.
+- **Architecture:** OoS-8 ISA v1, an 8-bit register machine. The full reference is [isa.md](isa.md), which is the single source of truth.
+- **Data word:** 8 bits, unsigned 0–255, hex strings `"0x00"`..`"0xFF"` on the bus. Arithmetic wraps mod 256 (inside the Maps ALU).
+- **Registers:** R0..R3, PC, SP and FLAGS live in RAM (0x00..0x06), so glue code keeps no machine state.
+- **Instruction format:** fixed 16-bit instructions. Byte 0 = `[opcode:4][r:4]`, byte 1 = immediate, address, second register or mode. PC counts instructions and advances by 1 (through the Maps ALU) after every non-jump instruction.
+- **Harvard memory:** instructions are fetched by PC from the Spotify ROM playlist (instruction k at tracks 4k..4k+3); data lives in the 32-byte Spotify RAM.
+- **Core architectural rule:** glue code (the Calendar control unit plus thin protocol adapters) only does format transcoding and API routing, through fixed lookup tables. It does no arithmetic on data values, stores no machine state and generates no internal clock. Arithmetic is allowed only on timing telemetry.
 
 ### Memory Map (8-Bit Address Space)
 
-| Address Range | Size | Mapped Hardware / Platform | Access | Purpose |
-|---------------|------|----------------------------|--------|---------|
-| 0x00 – 0x2C | 45 bytes | Spotify memory, bank 0 | R/W | Program and data (loaded with `POST /mem/flash`) |
-| 0x2D | 1 byte | Spotify memory, bank 0 | R/W | `A`, the accumulator (proposed; n8n owner to confirm) |
-| 0x2E | 1 byte | Spotify memory, bank 0 | R/W | `PC`, the program counter (proposed) |
-| 0x2F | 1 byte | Spotify memory, bank 0 | R/W | `FLAGS`: bit 0 = Z, bit 1 = C (proposed) |
-| 0x30 – 0x5F | 48 bytes | Spotify memory, bank 1 (optional) | R/W | More program and data (`SPOTIFY_RAM_BANK1_PLAYLIST_ID`) |
+| Address | Name | Backing | Access |
+|---------|------|---------|--------|
+| 0x00 – 0x03 | R0..R3 | Spotify RAM | R/W |
+| 0x04 | PC (instruction index) | Spotify RAM | R/W |
+| 0x05 | SP (reserved) | Spotify RAM | R/W |
+| 0x06 | FLAGS: bit0 Z, bit1 N, bit2 C, bit3 IRQ | Spotify RAM | R/W |
+| 0x07 | scratch | Spotify RAM | R/W |
+| 0x08 – 0x1F | general RAM | Spotify RAM | R/W |
+| 0x20 | input latch | input device (MMIO) | R |
+| 0x21 | output port | Strava (MMIO) | W |
+| 0x22 | disk sector | Lichess (MMIO) | R/W |
+| 0x23 | disk data | Lichess (MMIO) | R/W |
 
-Notes on the memory map:
-- **Registers:** they live in Spotify memory, so glue code keeps no state. Flashing a program zero-pads the bank, which also resets `A`, `PC` and `FLAGS` to 0.
-- **No memory-mapped I/O:** input and output are the `IN` and `OUT` instructions, which the control unit routes to `TWITCH_IN` (port 8005) and `STRAVA_GPU` (port 8006).
-- **The Lichess hard drive** has no instructions in v0.1. The control unit uses it to boot and save programs, which means copying a sector into Spotify memory, or memory into a sector (§4.4).
+### Instruction Set
 
-### General-Purpose Instruction Set (ISA)
-
-| Opcode | Mnemonic | Effect | Flags | Routed to |
-|--------|----------|--------|-------|-----------|
-| 0x00 | HALT | Stop execution | – | control unit |
-| 0x01 | LOAD x | A = M[x] | – | SPOTIFY_RAM read |
-| 0x02 | LOADI x | A = x | – | control unit (copy) |
-| 0x03 | STORE x | M[x] = A | – | SPOTIFY_RAM write |
-| 0x0F | NOP | No operation (consumes 1 Wikipedia clock cycle) | – | – |
-| 0x10 | ADD x | A = MapsALU_ADD(A, M[x]) | Z, C | MAPS_ALU |
-| 0x11 | ADDI x | A = MapsALU_ADD(A, x) | Z, C | MAPS_ALU |
-| 0x12 | SUB x | A = MapsALU_SUB(A, M[x]) | Z, C = borrow | MAPS_ALU |
-| 0x13 | SUBI x | A = MapsALU_SUB(A, x) | Z, C = borrow | MAPS_ALU |
-| 0x20 | JMP x | PC = x | – | control unit |
-| 0x21 | JZ x | If Z: PC = x | – | control unit |
-| 0x22 | JNZ x | If not Z: PC = x | – | control unit |
-| 0x23 | JC x | If C: PC = x | – | control unit |
-| 0x30 | IN | A = next input byte (waits in SYNC) | – | TWITCH_IN |
-| 0x31 | OUT | Send A to the output | – | STRAVA_GPU |
-
-- **Flags:** only ALU instructions change `Z` and `C`. `LOAD` and `IN` leave them unchanged, so to test a loaded value, use `SUBI 0` first.
-- **Flag mapping from the Maps ALU:**
-  - `ADD`/`ADDI`: copy the ALU's `Z` and `C` as they are.
-  - `SUB`/`SUBI`: the ALU reports A < B in `N`. The control unit stores that bit as the ISA's `C` (borrow). This is a flag copy, not arithmetic.
-- **Illegal opcodes:** any other opcode is an illegal instruction and halts the machine with an error. The ALU's `CMP` is not used by v0.1.
+16 opcodes (`NOP LDI LD ST LDP STP ADD SUB CMP JMP JZ JN IN OUT DSK HLT`); see [isa.md](isa.md).
+ADD, SUB and CMP go to the Maps ALU, which reports Z, N and C directly: **N is the borrow /
+less-than flag and C is the ADD carry only**, so the control unit copies the ALU's flags unchanged.
 
 ## 2. General-Purpose RAM Design (Spotify Web API)
 
@@ -104,10 +75,10 @@ A 48-byte memory bank (0x00–0x2F) is a 96-track Spotify playlist (`BANK_SIZE=4
 
 Why not 256 songs (1 track per byte)? A 16-track LUT is fast to curate, human-readable on screen, and lets judges audibly recognize hex nibbles when the RAM playlist is played over speakers.
 
-### Memory Layout (Unified by Default)
+### Memory Layout (ROM + RAM)
 
-- **`MEMORY_LAYOUT=unified` (default):** one playlist holds program, data and registers (§1 memory map). OoS-8 v0.1 is a von Neumann machine, so `LOAD five` reads a `.byte` placed after the code.
-- **`MEMORY_LAYOUT=split`:** instructions go in a separate Program ROM playlist (4 tracks per 2-byte instruction: `[opcode hi, opcode lo, operand hi, operand lo]`), and data and registers stay in the RAM playlist.
+- **ROM playlist:** 4 tracks per 2-byte instruction, `[byte0 hi, byte0 lo, byte1 hi, byte1 lo]`; instruction k (the PC value) is at tracks 4k..4k+3.
+- **RAM playlist:** 32 bytes (0x00..0x1F) for registers, PC, FLAGS and data (§1 memory map).
 
 ### Memory Access Operations & Spotify API Safeguards
 
@@ -139,7 +110,7 @@ Safe Atomic Bank-Replace Protocol:
 
 ### System Bus Topology
 
-All subsystems communicate through n8n (Self-Hosted Local) acting as the Control Unit and Bus Arbiter. Every subsystem sits behind a thin, stateless HTTP adapter (Node.js/Python) exposing a uniform REST interface, while every bus transaction is mirrored over a WebSocket telemetry bus (`ws://localhost:8080/telemetry`) to the live Motherboard Visualizer.
+All subsystems communicate through the Google Calendar control unit (`GCAL_CU`, port 8000), which is also the bus arbiter. Every subsystem sits behind a thin, stateless HTTP adapter exposing a uniform REST interface, and every step of every instruction is streamed over the CU's WebSocket (`ws://localhost:8000/ws`) to the live Motherboard Visualizer.
 
 ### Canonical Bus Frame Format (JSON over HTTP/REST & WebSocket)
 
@@ -149,7 +120,7 @@ Every data transfer across the PC uses this uniform envelope:
 |-------|------|---------|
 | `cycle_id` | uint32 | Monotonic Wikipedia clock tick number |
 | `bus_type` | string | "CLK" \| "ADDR" \| "DATA" \| "CTRL" \| "IRQ" |
-| `src` | string | Source subsystem ("WIKI_CLK", "N8N_CU", "SPOTIFY_ROM", "SPOTIFY_RAM", "MAPS_ALU", "LICHESS_HDD", "TWITCH_IN", "BARCODE_IN", "STRAVA_GPU") |
+| `src` | string | Source subsystem ("WIKI_CLK", "GCAL_CU", "SPOTIFY_ROM", "SPOTIFY_RAM", "MAPS_ALU", "LICHESS_HDD", "TWITCH_IN", "BARCODE_IN", "STRAVA_GPU") |
 | `dst` | string | Destination subsystem |
 | `op` | string | Bus command ("READ", "WRITE", "ADD", "SUB", "CMP", "TICK", "RENDER") |
 | `addr` | string | 8-bit hex address ("0x00" – "0xFF") |
@@ -164,25 +135,30 @@ Every data transfer across the PC uses this uniform envelope:
 
 - **Protocol:** HTTPS Server-Sent Events (SSE) from `https://stream.wikimedia.org/v2/stream/recentchange` (no OAuth; requires custom User-Agent header).
 - **Clock Divider Filter:** Emit a rising clock edge (`CLK_EDGE`) only when `wiki == "enwiki"`, `type == "edit"`, and `abs(length.new - length.old) >= DIVIDER_BYTES` (default 500 bytes, yielding ~0.2–0.5 Hz variable clock rate).
-- **Output Signal:** HTTP POST webhook into n8n carrying `{ cycle_id, article_title, delta_bytes, period_ms }`.
-- **Sync Control:** In SYNC mode, n8n checks a `CPU_BUSY` lock and drops incoming Wikipedia ticks until the current instruction finishes (clock gating). In ASYNC mode, the lock is bypassed so overlapping Wikipedia bursts spawn simultaneous out-of-sync pipeline cycles.
+- **Output Signal:** HTTP POST webhook to the control unit's `POST /tick` (wikiclock: `--webhook http://localhost:8000/tick --trigger rising`), carrying `{ cycle, title, delta, dt_s, edge }`, mapped to `{ cycle_id, article_title, delta_bytes, period_ms }` (see [interfaces/control_unit.md](interfaces/control_unit.md)).
+- **Sync Control:** In SYNC mode, the control unit checks a busy lock and drops incoming Wikipedia ticks until the current instruction finishes (clock gating). In ASYNC mode, the lock is bypassed so overlapping Wikipedia bursts spawn simultaneous out-of-sync pipeline cycles.
 
-### 4.2 Control Unit — n8n (Self-Hosted Local)
+### 4.2 Control Unit — Google Calendar (GCAL_CU)
 
-- **Protocol:** Local HTTP Webhooks (inbound from Clock & Input IRQ) + HTTP Request nodes (outbound to Subsystem Adapters) + WebSocket emitter (to Visualizer).
+- **Protocol:** Google Calendar API v3 (OAuth desktop flow, scope `calendar`) plus a local FastAPI service on port 8000: `POST /tick` (clock edge), `POST /control`, `GET /health`, `GET /state`, `GET /decoder`, `WS /ws`. Full contract: [interfaces/control_unit.md](interfaces/control_unit.md). Implementation: [components/control_calendar](../components/control_calendar/).
+- **How it decodes:** three calendars in a dedicated account.
+  - **Decoder ROM:** a microcode grid in the week of Mon 2001-01-01 (UTC). Row = opcode (08:00 + 30 min × opcode, from a 16-entry table); column = flags (Mon Z0 N0, Tue Z1 N0, Wed Z0 N1, Thu Z1 N1, from a 4-entry table). Each of the 64 cells is one event whose description is a micro-op program, one per line. Only the JZ and JN rows differ between columns, so a conditional jump is just reading a different day.
+  - **IR:** one event patched onto the cell being decoded, so the Week view shows the selected cell.
+  - **Trace:** one event per executed instruction, from dispatch to retirement, scaled 1 real second = 1 calendar minute on a per-run trace day. Overlapping blocks in ASYNC are real hazards.
 
-Fetch-Decode-Execute Pipeline (Per Clock Edge):
+Fetch-Decode-Execute Pipeline (per accepted clock edge):
 
-1. **Fetch:** read `PC` from Spotify memory (0x2E). `GET /fetch/{pc}` on `memory_spotify` returns the 2-byte instruction `[opcode, operand]`.
-2. **PC Advance:** send `(PC, 2)` to Maps ALU ADD and write the result back to 0x2E. This keeps n8n free of arithmetic. A committed `NEXT_PC` lookup table is the faster fallback.
-3. **Decode:** an n8n Switch node routes on the opcode's high nibble (memory, ALU, jump or I/O), then on the exact opcode.
-4. **Execute & Writeback:**
-   - **ALU:** send `A` and `M[x]` (or `x` for immediates) to `MAPS_ALU`. Write the result to `A` (0x2D) and the flags to `FLAGS` (0x2F), with SUB's `N` stored as `C`, as in §1.
-   - **Jumps:** choose either `x` or the already-advanced `PC`, depending on the flag.
-   - **`IN`:** `READ` from `TWITCH_IN`.
-   - **`OUT`:** `RENDER` on `STRAVA_GPU`.
-   - **`HALT`:** stop accepting clock edges until reset.
-5. **Loading programs:** when the input sends a compiled chat program (§4.5), n8n flashes it with `POST /mem/flash`, which also resets the registers, and starts from `PC = 0`.
+1. Read PC (0x04) and FLAGS (0x06) from Spotify RAM.
+2. **Fetch:** instruction PC from the Spotify ROM; split the two bytes into fields with fixed tables (no shifts or masks).
+3. **Decode:** opcode → row time, (Z, N) → column day; patch the IR event; read that one cell fresh from Calendar (`events.list` on its 30-minute window) and parse its micro-ops. A missing or unparseable cell is `DECODE_FAILED`. The CU never reads `microcode.yaml` at run time.
+4. Insert the trace event.
+5. **Execute:** an interpreter with one handler per micro-op (`MEM_READ`, `MEM_WRITE`, `LOAD_IMM`, `ALU`, `FLAGS_WRITE`, `DEV_READ`, `DEV_WRITE`, `PC_INC`, `PC_LOAD`, `HALT`) runs the cell's lines in order. `PC_INC` is Maps `ADD(PC, 0x01)`.
+6. **Retire:** patch the trace event's end and broadcast the new state.
+
+- **SYNC (default):** a busy lock; ticks that arrive while busy are dropped and counted (clock gating).
+- **ASYNC:** every tick starts a cycle at once; cycles really race on PC and RAM. Overlapping cycles and two cycles fetching the same PC are reported as hazards, never hidden.
+- **Budget:** per instruction 1 decode read, 1 IR patch, 1 trace insert, 1 trace patch; exponential backoff on 403/429.
+- **Loading programs:** `tools/assemble.py` assembles offline; `POST /control {"action": "load"}` writes the words to ROM through the memory subsystem and resets PC to 0x00.
 
 ### 4.3 Arithmetic Logic Unit (ALU) — Google Maps (MAPS_ALU)
 
@@ -209,7 +185,7 @@ Number line on the Eyre Highway (1 unit = 1 km, zero P0 at the WA/SA border besi
   - 7/7 smoke cases are correct.
   - SUB/CMP with both operands in the two "Head toward" stretches returns AMBIGUOUS, about 0.1% of pairs.
 - **Backups:** `--replay` serves recorded tapes when the Wi-Fi fails. `--osrm` is labelled "OSRM (not Google)". `--fake` is for dashboard work.
-- **Flag mapping (resolved):** the ISA keeps SUB's borrow in `C`. The control unit copies this ALU's `N` (A < B) into `C` for SUB/SUBI, as described in §1.
+- **Flag mapping (resolved):** ISA v1 uses the ALU's flags unchanged: `N` is SUB/CMP's borrow (A < B) and `C` is ADD's carry.
 
 ### 4.4 Hard Drive (Persistent Block Storage) — Lichess Studies API (LICHESS_HDD)
 
@@ -231,10 +207,7 @@ Number line on the Eyre Highway (1 unit = 1 km, zero P0 at the WA/SA border besi
 - **Sync behaviour:**
   - **SYNC:** a write increments the sector's `seq`, then re-reads until Lichess serves that `seq` (the read-after-write barrier). Stale reads are counted.
   - **ASYNC:** the write returns immediately into a store buffer, and a later barrier waits for it.
-- **Role in v0.1:** the boot and save device.
-  - **Boot:** read a sector and flash it into Spotify memory.
-  - **Save:** write the memory bank to a sector.
-  - No instructions access the disk yet. v0.2 may add `DLOAD`/`DSTORE`.
+- **Role in ISA v1:** memory-mapped at 0x22 (sector) and 0x23 (data), and reachable with `DSK Rd, mode`. It can also boot and save programs.
 - **Implementation:** `chessdisk/`, tested live. It still needs moving to `components/disk_lichess` behind an HTTP service on port 8004.
 
 ### 4.5 Input Controller — Twitch Live Chat (TWITCH_IN)
@@ -243,13 +216,13 @@ Number line on the Eyre Highway (1 unit = 1 km, zero P0 at the WA/SA border besi
   - Twitch IRC over TLS (`irc.chat.twitch.tv:6697`), with an anonymous read-only login (`justinfanNNNNN`) and the `twitch.tv/tags` capability.
   - No account, key or daily quota is needed. Viewers need a Twitch account to type.
 - **What viewers type:**
-  - **Maths** such as `1+1` or `what's 7 + 2 - 4?` is compiled into a program: `LOADI 7, ADDI 2, SUBI 4, OUT, HALT`. This is translation, not calculation: the CPU and the Maps ALU work out the answer. Numbers are 0–255, only `+` and `-` are supported, and a job has at most 8 terms, so it fits in one memory bank.
+  - **Maths** such as `1+1` or `what's 7 + 2 - 4?` is compiled into a program (currently v0.1 code, `LOADI 7, ADDI 2, SUBI 4, OUT, HALT`; to be ported to ISA v1). This is translation, not calculation: the CPU and the Maps ALU work out the answer. Numbers are 0–255, only `+` and `-` are supported, and a job has at most 8 terms, so it fits in one memory bank.
   - **`!in N`** queues the byte N for the `IN` instruction.
   - **`!run`, `!pause`, `!step`, `!reset`, `!skip`** are control commands, accepted only from the broadcaster and moderators.
 - **Signalling:**
   - Jobs, input bytes and controls are kept in bounded queues.
   - `IN` in SYNC waits for a fresh byte. In ASYNC it returns the last latched value at once and flags it as stale if it was already read.
-  - Every arrival is pushed to n8n as an IRQ (`POST /irq/input`).
+  - A waiting byte is the IRQ: the control unit mirrors the latch status into FLAGS bit 3.
 - **Out-of-sync handling:**
   - Messages seen twice after a reconnect are dropped.
   - Chat from before start-up is skipped. There's a 5 s allowance for the gap between Twitch's clock and ours.
@@ -275,12 +248,13 @@ Rendering Pipeline:
 
 ### 4.7 Motherboard Visualizer (Real-Time Telemetry Dashboard)
 
-- **Protocol:** WebSocket client listening on `ws://localhost:8080/telemetry` for every Canonical Bus Frame emitted by n8n.
+- **Protocol:** WebSocket client on the control unit's `ws://localhost:8000/ws`, served at `http://localhost:8000/`.
 
 Live Component Tiles:
 
 - Wikipedia Clock oscilloscope (jitter waveform + latest triggering article)
-- Spotify ROM & RAM live 64-slot track grid (highlights active reads/writes + optional live audio playback)
+- Google Calendar decoder grid (selected cell, micro-op stream, trace lane)
+- Spotify ROM & RAM live track grid (highlights active reads/writes + optional live audio playback)
 - Google Maps ALU live Leaflet/Maps route panel (animates `W[A] -> E[B]` legs per op)
 - Lichess 2D chessboard animating disk sectors + Stockfish integrity readout
 - Strava GPX route map + live 28x28 CNN classification readout
