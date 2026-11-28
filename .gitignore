@@ -14,3 +14,4 @@ node_modules/
 **/.profiles/
 *.zip
 rom.json
+.spotify_quota.json
