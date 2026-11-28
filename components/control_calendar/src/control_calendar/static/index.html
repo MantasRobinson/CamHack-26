@@ -15,6 +15,7 @@
 </style>
 <style>
 .compact .cell{height:12px;line-height:10px}.compact .led{padding:0}.compact .current-panel{height:98px}.compact #disasm,.compact #choice,.compact #cell-address{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pc-panel .panel-head{gap:8px;flex-wrap:wrap}.pc-panel h2{font-size:10px;letter-spacing:.7px}#pc-latest{font-size:12px;color:var(--cyan);overflow-wrap:anywhere}#pc-latency{font-size:10px;margin-top:7px;color:var(--muted)}#pc-history{list-style:none;padding:0;margin:10px 0 0;font-size:10px}#pc-history:empty{display:none}#pc-history li{display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-top:1px solid #24303b}#pc-history small{color:var(--muted);white-space:nowrap}.compact .pc-panel{display:none}
 </style>
 </head>
 <body><main>
@@ -27,6 +28,7 @@
 <section class="panel current-panel"><div class="panel-head"><h2>CURRENT INSTRUCTION</h2><span id="ir-cycle">AWAITING FETCH</span></div><div class="ir-line"><span><small>PC </small><b id="ir-pc">—</b></span><span><small>WORD </small><b id="ir-word">—</b></span></div><div id="disasm">Waiting for the next clock edge</div><div id="choice">Flags select the calendar column.</div><div id="cell-address">No calendar cell selected</div></section>
 <section class="panel reg-panel"><div class="panel-head"><h2>REGISTERS</h2><span>MSB → LSB / Y = ACC LATCH</span></div><div id="registers"></div><div id="flags" class="flags"></div><details><summary>RAM / 32 bytes · 0x00–0x1F</summary><div id="ram"></div></details></section>
 <section class="panel micro-panel"><div class="panel-head"><h2>MICRO-OP SEQUENCER</h2><select id="cycle-select" aria-label="Inspect instruction cycle"><option value="">Follow latest cycle</option></select></div><div id="micro-context" class="subtitle"></div><ol id="micro-list" class="micro-list"><li class="micro-empty">Waiting for Calendar decode</li></ol></section>
+<section class="panel pc-panel" aria-label="Calendar PC incrementer"><div class="panel-head"><h2>PC INCREMENTER · GOOGLE CALENDAR</h2><span id="pc-source" class="badge muted">—</span></div><div id="pc-latest" aria-live="polite">Waiting for Calendar recurrence</div><div id="pc-latency">No completed PC_INC steps</div><ol id="pc-history" aria-label="Last eight PC increments, newest first"></ol></section>
 </div></div>
 <div class="lower">
 <section class="panel trace-panel"><div class="panel-head"><h2>LOGIC ANALYSER / TRACE CALENDAR</h2><div class="counters"><span>RETIRED<b id="retired">0</b></span><span>DROPPED<b id="dropped">0</b></span><span>HAZARDS<b id="hazards" class="hazard-count">0</b></span></div></div><div id="trace-scroll" tabindex="0" aria-label="Instruction timing trace"><div id="trace"><div class="trace-empty">Retired instructions appear at their real execution lengths.</div></div></div><p class="trace-note">1 s = 32 px · dashed = in flight · amber = hazard · overlapping cycles occupy separate lanes · latest 160 cycles</p></section>
@@ -46,7 +48,7 @@ const BYTE_DISPLAY = {"0X00":{"bits":"00000000","decimal":"0"},"0X01":{"bits":"0
 const ADDRESSES = ["0x00", "0x01", "0x02", "0x03", "0x04", "0x05", "0x06", "0x07", "0x08", "0x09", "0x0A", "0x0B", "0x0C", "0x0D", "0x0E", "0x0F", "0x10", "0x11", "0x12", "0x13", "0x14", "0x15", "0x16", "0x17", "0x18", "0x19", "0x1A", "0x1B", "0x1C", "0x1D", "0x1E", "0x1F"];
 const DAYS = ['Mon','Tue','Wed','Thu'];
 const COLORS = {'1':'#a4b7ed','2':'#7ec49a','3':'#b994dc','4':'#ef9b9b','5':'#e3b341','6':'#ee9870','7':'#58c9df','8':'#91a0af','9':'#7b9fee','10':'#72d689','11':'#ff827c'};
-const app = {health:{state:'idle',sync_mode:'SYNC',subsystems:{}},state:null,decoder:null,connected:false,pending:false,cycles:new Map(),latest:null,pinned:null,hazardIds:new Set(),generation:0,healthRevision:0,stateRevision:0};
+const app = {health:{state:'idle',sync_mode:'SYNC',subsystems:{}},state:null,decoder:null,connected:false,pending:false,cycles:new Map(),latest:null,pinned:null,hazardIds:new Set(),pcSteps:[],generation:0,healthRevision:0,stateRevision:0};
 let socket, reconnect_ms = 1000, reconnectTimer, simulator;
 const el = (tag, text, cls) => {const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
 const flag = value => value===true || value===1 || value==='1' || value==='0x01';
@@ -63,6 +65,7 @@ function appendLog(box,node,limit){const bottom=box.scrollHeight-box.scrollTop-b
 function log(msg){const row=el('div',undefined,'event-line');row.append(el('span',new Date().toLocaleTimeString()+'  ','event-time'),el('span',JSON.stringify(msg)));appendLog($('events'),row,600);}
 function renderHealth(){
  const h=app.health;$('state-badge').textContent=h.state.toUpperCase();$('state-badge').className='badge '+(h.state==='running'?'ok':h.state==='paused'?'warn':'muted');
+ $('pc-source').textContent=h.pc_incrementer==='fake'?'MOCK':h.pc_incrementer==='calendar'?'LIVE':'UNKNOWN';$('pc-source').className='badge '+(h.pc_incrementer==='fake'?'warn':h.pc_incrementer==='calendar'?'ok':'muted');
  $('sync-mode').value=h.sync_mode;$('clock').textContent=h.clock||'—';$('health').replaceChildren();
  for(const name of ['calendar','alu','memory','disk','input','output']){const status=name==='calendar'?h.calendar:h.subsystems?.[name];const mockUnit=status==='mock'||status==='fake';const good=status==='ok'||status==='live';const n=el('span',name.toUpperCase()+(mockUnit?' MOCK':''),'lamp '+(mockUnit?'warn':good?'ok':'bad'));n.title=name+': '+(status||'unknown');$('health').append(n);}
  $('mock-note').hidden=!mock;$('connection').textContent=mock?'MOCK / LOCAL':app.connected?'WS CONNECTED':'WS RECONNECTING';$('connection').className='lamp '+(mock?'warn':app.connected?'ok':'warn');renderControls();
@@ -110,6 +113,18 @@ function renderTrace(){
  for(const c of list){const end=c.end??performance.now();let lane=lanes.findIndex(t=>t<=c.start);if(lane<0)lane=lanes.length;lanes[lane]=end;maxEnd=Math.max(maxEnd,end);const duration=c.duration_ms??(end-c.start),n=el('div',c.pc+' '+(c.decode?.mnemonic||'FETCH')+' · '+fmt(duration)+' ms','trace-bar'+(app.hazardIds.has(c.id)?' hazard':'')+(!c.end?' inflight':''));n.style.left=((c.start-origin)*.032)+'px';n.style.width=Math.max(1,duration*.032)+'px';n.style.top=(26+lane*31)+'px';n.dataset.lane=lane;n.dataset.cycle=c.id;n.title='Cycle '+c.id+' / '+c.disasm+' / '+fmt(duration)+' ms'+(app.hazardIds.has(c.id)?' / HAZARD':'')+(c.trace_event_id?' / Calendar '+c.trace_event_id:'');box.append(n);}
  const width=Math.max(scroll.clientWidth,(maxEnd-origin)*.032+20);box.style.width=width+'px';box.style.height=Math.max(72,lanes.length*31+30)+'px';for(let x=0;x<width;x+=160){const n=el('span','+'+fmt(x/32)+' s','trace-axis');n.style.left=x+'px';box.append(n);}if(bottom)scroll.scrollLeft=scroll.scrollWidth;
 }
+function renderPcSteps(){
+ const latest=app.pcSteps[0],label=s=>'occurrence '+s.occurrence_date+' -> PC '+(s.pc_next??'—');
+ $('pc-latest').textContent=latest?label(latest):'Waiting for Calendar recurrence';
+ $('pc-latency').textContent=latest?fmt(latest.latency_ms)+' ms · cycle '+latest.cycle_id+(latest.pc_next==null?' · awaiting retire':''):'No completed PC_INC steps';
+ $('pc-history').replaceChildren();for(const step of app.pcSteps){const n=el('li');n.append(el('span',label(step)),el('small',fmt(step.latency_ms)+' ms'));n.title='Cycle '+step.cycle_id;$('pc-history').append(n);}
+}
+function recordPcStep(d){
+ if(d.op!=='PC_INC'||d.status!=='done'||!d.occurrence_date)return;
+ const existing=app.pcSteps.find(s=>s.cycle_id===d.cycle_id&&s.index===d.index);
+ if(existing)Object.assign(existing,d);else app.pcSteps.unshift({...d,pc_next:d.pc_next??null});
+ app.pcSteps.length=Math.min(8,app.pcSteps.length);renderPcSteps();
+}
 function clearTrace(){app.cycles.clear();app.hazardIds.clear();app.latest=null;app.pinned=null;$('trace').replaceChildren(el('div','Retired instructions appear at their real execution lengths.','trace-empty'));$('trace').style.width='';$('trace').style.height='';renderCycleOptions();highlight();$('ir-cycle').textContent='AWAITING FETCH';$('ir-pc').textContent='—';$('ir-word').textContent='—';$('disasm').textContent='Waiting for the next clock edge';$('choice').textContent='Flags select the calendar column.';$('cell-address').textContent='No calendar cell selected';$('micro-context').textContent='';renderMicroLines([]);$('ticks').replaceChildren();}
 function receive(msg){
  if(!msg||!msg.data||typeof msg.type!=='string')return;log(msg);const d=msg.data,c=app.cycles.get(d.cycle_id);
@@ -118,12 +133,12 @@ function receive(msg){
  if(msg.mocks?.length)$('event-source').textContent='LOCAL TIME / MOCKS: '+msg.mocks.join(', ').toUpperCase();
  switch(msg.type){
  case 'hello': app.health=d;renderHealth();break;
- case 'control': if(['reset','load'].includes(d.action))clearTrace();if(d.health){app.health=d.health;renderHealth();}break;
+ case 'control': if(['reset','load'].includes(d.action)){clearTrace();app.pcSteps=[];renderPcSteps();}if(d.health){app.health=d.health;renderHealth();}break;
  case 'tick': {const row=el('div',undefined,'clock-row');row.append(el('span',new Date().toLocaleTimeString()+'  ','muted'),el('span',d.article_title||'Manual tick','tick-title'),el('span',' / '+d.delta_bytes+' bytes / '+(d.accepted?'ACCEPTED':'DROPPED ('+(d.reason||'unknown')+')'),d.accepted?'ok':'warn'));appendLog($('ticks'),row,200);if(!d.accepted&&d.reason==='busy'&&app.state){app.state.dropped_ticks++;$('dropped').textContent=app.state.dropped_ticks;}break;}
  case 'fetch': {app.cycles.set(d.cycle_id,{id:d.cycle_id,start:performance.now(),...d,ops:[]});app.latest=d.cycle_id;while(app.cycles.size>160){const first=app.cycles.keys().next().value;app.cycles.delete(first);app.hazardIds.delete(first);if(app.pinned===first)app.pinned=null;}renderCycleOptions();renderCurrent();renderTrace();break;}
  case 'decode': if(c){c.decode=d;c.ops=(d.microcode||[]).map(op=>({op,status:'pending'}));renderCycleOptions();renderCurrent();}break;
- case 'micro': if(c){c.ops[d.index]={...c.ops[d.index],...d};if(selectedCycle()===c)renderCurrent();}break;
- case 'retire': if(c){c.end=performance.now();c.duration_ms=d.duration_ms;c.start=c.end-d.duration_ms;c.trace_event_id=d.trace_event_id;}if(d.state)renderState(d.state);renderTrace();renderCurrent();break;
+ case 'micro': recordPcStep(d);if(c){c.ops[d.index]={...c.ops[d.index],...d};if(selectedCycle()===c)renderCurrent();}break;
+ case 'retire': for(const step of app.pcSteps)if(step.cycle_id===d.cycle_id)step.pc_next=d.pc_next;renderPcSteps();if(c){c.end=performance.now();c.duration_ms=d.duration_ms;c.start=c.end-d.duration_ms;c.trace_event_id=d.trace_event_id;}if(d.state)renderState(d.state);renderTrace();renderCurrent();break;
  case 'hazard': (d.cycle_ids||[]).forEach(id=>app.hazardIds.add(id));if(app.state){app.state.hazards++;$('hazards').textContent=app.state.hazards;}renderTrace();break;
  case 'halt': app.health.state='halted';renderHealth();break;
  case 'error': fail(d.code,d.message);app.health.state='paused';renderHealth();if(c){c.end=performance.now();c.duration_ms=c.end-c.start;}renderTrace();break;
@@ -143,7 +158,7 @@ function connect(){
 }
 async function control(action){
  if(app.pending)return;app.pending=true;renderControls();const mode=$('sync-mode').value;
- try{if(mock){simulator.control(action,mode);return;}const payload={action,sync_mode:mode};if(action==='load')payload.program=$('programs').value;const data=await json('/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(['load','reset'].includes(action))clearTrace();if(data.health){app.health=data.health;renderHealth();}if(data.state)renderState(data.state);$('error').hidden=true;
+ try{if(mock){simulator.control(action,mode);return;}const payload={action,sync_mode:mode};if(action==='load')payload.program=$('programs').value;const data=await json('/control',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(['load','reset'].includes(action)){clearTrace();app.pcSteps=[];renderPcSteps();}if(data.health){app.health=data.health;renderHealth();}if(data.state)renderState(data.state);$('error').hidden=true;
  }catch(err){fail(err.code||'CONTROL_ERROR',err.message||String(err));}finally{app.pending=false;renderHealth();}
 }
 document.querySelectorAll('[data-action]').forEach(n=>{n.onclick=()=>control(n.dataset.action);});
@@ -151,7 +166,7 @@ $('programs').onchange=renderControls;
 $('sync-mode').onchange=()=>{const state=app.health.state;if(state==='halted'){ $('sync-mode').value=app.health.sync_mode;fail('HALTED','Reset or load before changing synchronization mode.');return;}control(state==='running'?'run':'pause');};
 async function optionalAlu(){
  if(compact)return;const base='http://localhost:8002';let ws,tile;
- try{const response=await fetch(base+'/health',{signal:AbortSignal.timeout(1800)});if(!response.ok)return;await new Promise((resolve,reject)=>{const script=el('script');script.src=base+'/static/alu-tile.js';script.onload=resolve;script.onerror=reject;document.head.append(script);});if(!window.AluTile)return;tile=window.AluTile.mount($('alu-tile'));const line=await json(base+'/number_line',{signal:AbortSignal.timeout(2500)});tile.setNumberLine(line);ws=new WebSocket('ws://localhost:8002/ws');ws.onopen=()=>{$('alu-panel').hidden=false;};ws.onmessage=e=>{try{tile.onMessage(JSON.parse(e.data));}catch{}};ws.onclose=()=>{$('alu-panel').hidden=true;tile.destroy();};ws.onerror=()=>{ws.close();};}catch{tile?.destroy();$('alu-panel').hidden=true;}
+ try{const response=await fetch(base+'/health',{signal:AbortSignal.timeout(1800)});if(!response.ok)return;await new Promise((resolve,reject)=>{const script=el('script');script.src=base+'/static/alu-tile.js';script.onload=resolve;script.onerror=reject;document.head.append(script);});if(!window.AluTile)return;tile=window.AluTile.mount($('alu-tile'));const line=await json(base+'/number_line',{signal:AbortSignal.timeout(2500)});tile.setNumberLine(line);ws=new WebSocket('ws://localhost:8002/ws');ws.onopen=()=>{$('alu-panel').hidden=false;};ws.onmessage=e=>{try{const msg=JSON.parse(e.data);if((['alu_start','alu_done'].includes(msg.type)&&['ADD','SUB','CMP'].includes(msg.data?.op))||msg.type==='error')tile.onMessage(msg);}catch{}};ws.onclose=()=>{$('alu-panel').hidden=true;tile.destroy();};ws.onerror=()=>{ws.close();};}catch{tile?.destroy();$('alu-panel').hidden=true;}
 }
 // This interpreter and every operation on simulated data live strictly inside mock mode.
 function createMock(){
@@ -183,7 +198,7 @@ function createMock(){
  const articles=['Fibonacci sequence','Pendulum clock','Computer architecture','Greenwich Mean Time','Calendar','Eyre Highway','Synchronization'];
  let ram,outputs,flags,pc,acc,retired,dropped,hazards,nextId=0,epoch=0,clockTimer,active=new Map();
  const timers=new Set();
- const health={component:'GCAL_CU',state:'running',sync_mode:'SYNC',clock:'wikipedia',calendar:'fake',subsystems:{alu:'mock',memory:'mock',disk:'mock',input:'mock',output:'mock'}};
+ const health={component:'GCAL_CU',state:'running',sync_mode:'SYNC',clock:'wikipedia',calendar:'fake',pc_incrementer:'fake',subsystems:{alu:'mock',memory:'mock',disk:'mock',input:'mock',output:'mock'}};
  const emit=(type,data)=>receive({type,data:structuredClone(data),mocks:['calendar','alu','memory','disk','input','output']});
  const wait=ms=>new Promise(resolve=>{const timer=setTimeout(()=>{timers.delete(timer);resolve();},ms);timers.add(timer);});
  function reset(){epoch++;for(const t of timers)clearTimeout(t);timers.clear();clearTimeout(clockTimer);active.clear();ram=Array(32).fill(0);outputs=[];flags={Z:false,N:false,C:false,IRQ:false};pc=0;acc=null;retired=0;dropped=0;hazards=0;}
@@ -195,8 +210,8 @@ function createMock(){
   if(others.length){hazards++;emit('hazard',{cycle_ids:[...others,id],kind:'overlap',pc:hx(at)});if(others.some(k=>active.get(k).pc===at)){hazards++;emit('hazard',{cycle_ids:[...others,id],kind:'pc_race',pc:hx(at)});}}
   emit('decode',{cycle_id:id,opcode:row.opcode,mnemonic:row.mnemonic,column:columns[col],cell:{date:columns[col].day,time:row.slot,title:cell.title},microcode:cell.microcode});
   for(const [index,op] of cell.microcode.entries()){
-   if(epoch!==runEpoch)return;const ms=op.startsWith('ALU ')?3000+Math.random()*2000:op==='PC_INC'?650+Math.random()*500:300+Math.random()*200;
-   emit('micro',{cycle_id:id,index,op,status:'start',detail:op.startsWith('ALU ')||op==='PC_INC'?'Waiting for Maps route (MOCK)':'Calendar dispatch (MOCK)',latency_ms:null});const begun=performance.now();await wait(ms);if(epoch!==runEpoch)return;
+   if(epoch!==runEpoch)return;const ms=op.startsWith('ALU ')?3000+Math.random()*2000:op==='PC_INC'?200+Math.random()*400:300+Math.random()*200;
+   emit('micro',{cycle_id:id,index,op,status:'start',detail:op==='PC_INC'?'Calendar recurrence step (MOCK)':op.startsWith('ALU ')?'Waiting for Maps route (MOCK)':'Calendar dispatch (MOCK)',latency_ms:null});const begun=performance.now();await wait(ms);if(epoch!==runEpoch)return;
    const parts=op.split(' ');let detail='MOCK / '+op;
    if(parts[0]==='LOAD_IMM')latches[parts[1]]=imm;
    if(parts[0]==='MEM_READ'){const addr=parts[2]==='RD'?rd:parts[2]==='RS'?imm:parts[2]==='@A'?latches.A:imm;latches[parts[1]]=ram[addr];detail='MOCK / '+parts[1]+' ← RAM['+hx(addr)+'] = '+hx(ram[addr]);}
@@ -204,10 +219,11 @@ function createMock(){
    if(parts[0]==='ALU'){const a=latches[parts[2]],b=latches[parts[3]],result=parts[1]==='ADD'?a+b:a-b;latches.Y=(result+256)%256;latches.F={Z:latches.Y===0,N:parts[1]!=='ADD'&&a<b,C:parts[1]==='ADD'&&result>255,IRQ:false};detail='MOCK / Maps '+parts[1]+' '+hx(a)+' , '+hx(b)+' → '+hx(latches.Y);}
    if(op==='FLAGS_WRITE')flags={...latches.F};
    if(parts[0]==='DEV_WRITE'&&parts[1]==='output'){outputs.push(latches[parts[2]]);detail='MOCK / OUT '+hx(outputs.at(-1));}
-   if(op==='PC_INC')pc=(at+1)%256;
+   let occurrence_date;
+   if(op==='PC_INC'){pc=(at+1)%256;const occurrence=new Date('2001-02-01T00:00:00Z');occurrence.setUTCDate(occurrence.getUTCDate()+pc);occurrence_date=occurrence.toISOString().slice(0,10);detail='MOCK / Calendar occurrence '+occurrence_date+' -> PC '+hx(pc);}
    if(op==='PC_LOAD ADDR')pc=imm;
    if(op==='HALT')health.state='halted';
-   emit('micro',{cycle_id:id,index,op,status:'done',detail,latency_ms:performance.now()-begun});
+   emit('micro',{cycle_id:id,index,op,status:'done',detail,latency_ms:performance.now()-begun,...(occurrence_date?{occurrence_date}:{})});
   }
   active.delete(id);acc=latches.Y;retired++;emit('retire',{cycle_id:id,pc_next:hx(pc),duration_ms:performance.now()-start,trace_event_id:'mock-trace-'+id,state:snapshot()});
   if(health.state==='halted'){clearTimeout(clockTimer);emit('halt',{cycle_id:id,reason:'HLT'});}

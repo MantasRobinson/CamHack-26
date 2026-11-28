@@ -20,6 +20,13 @@ The optional ALU tile is loaded from localhost:8002 only in the full live view.
   retain 200 and 600 messages respectively, following new entries until scrolled up.
 - All live data conversions use fixed display tables. Arithmetic on machine values
   is restricted to the offline simulator.
+- The full view's **PC INCREMENTER · GOOGLE CALENDAR** panel shows the latest
+  recurrence occurrence, latency, and eight completed steps (newest first). The
+  result PC comes from the matching cycle's retire event; until that event arrives,
+  it shows a dash and "awaiting retire". Reset and Load clear this history.
+  `/health.pc_incrementer` marks the source LIVE (`calendar`) or MOCK (`fake`).
+  Mock Calendar PC_INC steps take 200–600 ms. The optional ALU tile animates only
+  ADD, SUB and CMP operations.
 
 ## Browser verification
 
@@ -38,7 +45,9 @@ and WebSocket traffic; it needs no running services or internet connection.
 Checks cover complete Fibonacci execution, all five JZ column selections, duration
 scaling, SYNC drops, ASYNC hazard lanes, reset, compact bounds, live fixtures,
 initial hello/snapshot ordering, POST payloads, guarded micro-ops, text escaping,
-log scroll behavior, error presentation, and reconnect snapshots. It asserts no
+log scroll behavior, error presentation, reconnect snapshots, Calendar increment
+timings, out-of-order recurrence/result pairing, history limits, and ALU message
+filtering. It asserts no
 script or unexpected console errors. The deliberately unavailable optional ALU
 produces one expected browser HTTP 503 diagnostic and its panel remains hidden.
 

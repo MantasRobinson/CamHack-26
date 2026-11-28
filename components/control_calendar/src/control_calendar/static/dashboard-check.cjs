@@ -70,11 +70,18 @@ async function main() {
     const timing = await page.locator('.trace-bar').evaluateAll(ns => ns.every(n => Math.abs(parseFloat(n.style.width) - Number(n.title.match(/\/ ([\d,]+) ms/)[1].replaceAll(',','')) * .032) < 1));
     assert.ok(timing, 'bar widths preserve duration');
     assert.ok(await page.locator('#events .event-line').count() <= 600);
+    const increments=await page.evaluate(()=>window.captured.filter(m=>m.type==='micro'&&m.data.op==='PC_INC'&&m.data.status==='done').map(m=>m.data));
+    assert.equal(increments.length,33);
+    assert.ok(increments.every(m=>m.latency_ms>=200&&m.latency_ms<=600&&/^2001-\d\d-\d\d$/.test(m.occurrence_date)&&m.detail.includes('Calendar')&&!m.detail.includes('Maps')),'mock increments use Calendar at 200–600 ms');
+    assert.equal(await page.locator('#pc-source').textContent(),'MOCK');
+    assert.equal(await page.locator('#pc-history li').count(),8);
+    assert.equal(await page.locator('#pc-latest').textContent(),'occurrence 2001-02-10 -> PC 0x09');
     if (process.env.CU_SCREENSHOTS) await page.screenshot({path:path.join(__dirname,'.qa-full.png'),fullPage:true});
     await page.locator('#reset').click();
     assert.equal(await page.locator('#retired').textContent(), '0');
     assert.equal(await page.locator('.trace-bar').count(), 0);
     assert.equal(await page.locator('.tape-value').count(), 0);
+    assert.equal(await page.locator('#pc-history li').count(),0);
     await page.locator('#sync-mode').selectOption('ASYNC');
     await page.locator('#run').click();
     await page.clock.runFor(110000);
@@ -106,7 +113,7 @@ async function main() {
       else errors.push(m.text());
     }});
     await live.clock.install();
-    const health = {component:'GCAL_CU',state:'idle',sync_mode:'SYNC',clock:'manual',calendar:'fake',subsystems:{alu:'live',memory:'mock',disk:'down',input:'mock',output:'mock'}};
+    const health = {component:'GCAL_CU',state:'idle',sync_mode:'SYNC',clock:'manual',calendar:'fake',pc_incrementer:'calendar',subsystems:{alu:'live',memory:'mock',disk:'down',input:'mock',output:'mock'}};
     const state = {pc:'0x00',regs:{R0:'0x80',R1:'0xFF',R2:'0x05',R3:'0x01'},sp:'0x00',acc:null,flags:{Z:false,N:false,C:false,IRQ:true},ram:Array(32).fill('0x00'),program:'fib_short',retired:0,dropped_ticks:0,hazards:0,outputs:[],halted:false};
     const counts = {}, controls = [];
     await live.route('**/*', async route => {
@@ -136,6 +143,29 @@ async function main() {
     assert.deepEqual(controls[0], {action:'load',sync_mode:'SYNC',program:'fib_short'});
     assert.equal(controls[1].action,'run');
     const send = (type,data) => peer.send(JSON.stringify({type,data,mocks:['memory']}));
+    assert.equal(await live.locator('#pc-source').textContent(),'LIVE');
+    send('micro',{cycle_id:200,index:2,op:'PC_INC',status:'start',latency_ms:null});
+    send('micro',{cycle_id:200,index:2,op:'PC_INC',status:'done',occurrence_date:'2001-02-07',latency_ms:240});
+    await live.waitForFunction(()=>document.querySelector('#pc-history').children.length===1);
+    assert.equal(await live.locator('#pc-latest').textContent(),'occurrence 2001-02-07 -> PC —');
+    send('micro',{cycle_id:201,index:2,op:'PC_INC',status:'done',occurrence_date:'2001-02-08',latency_ms:310});
+    send('retire',{cycle_id:201,pc_next:'0x07',duration_ms:1000});
+    send('retire',{cycle_id:200,pc_next:'0x06',duration_ms:1000});
+    await live.waitForFunction(()=>document.querySelector('#pc-history').firstChild.textContent.includes('PC 0x07'));
+    assert.equal(await live.locator('#pc-latest').textContent(),'occurrence 2001-02-08 -> PC 0x07');
+    assert.match(await live.locator('#pc-history li').nth(1).textContent(),/occurrence 2001-02-07 -> PC 0x06.*240 ms/);
+    // Duplicate completion messages update a step without creating an extra history entry.
+    send('micro',{cycle_id:201,index:2,op:'PC_INC',status:'done',occurrence_date:'2001-02-08',latency_ms:310});
+    for(let i=0;i<9;i++) {
+      send('micro',{cycle_id:300+i,index:0,op:'PC_INC',status:'done',occurrence_date:'2001-03-01',latency_ms:250});
+      send('retire',{cycle_id:300+i,pc_next:'0xAB',duration_ms:1000});
+    }
+    await live.waitForFunction(()=>document.querySelector('#pc-latency').textContent.includes('cycle 308'));
+    assert.equal(await live.locator('#pc-history li').count(),8);
+    assert.equal(await live.locator('#pc-latest').textContent(),'occurrence 2001-03-01 -> PC 0xAB','live panel uses telemetry, never derives PC from date');
+    send('control',{action:'reset',health});
+    await live.waitForFunction(()=>document.querySelector('#pc-history').children.length===0);
+    assert.equal(await live.locator('#pc-latest').textContent(),'Waiting for Calendar recurrence');
     send('fetch',{cycle_id:101,pc:'0x09',word:['0xA0','0x0B'],disasm:'JZ 0x0B'});
     send('decode',{cycle_id:101,opcode:'0xA',mnemonic:'JZ',column:decoder.columns[1],cell:{date:'2001-01-02',time:'13:00',title:'JZ taken'},microcode:['PC_LOAD ADDR','?MODE=0x01 DEV_WRITE disk A']});
     send('micro',{cycle_id:101,index:0,op:'PC_LOAD ADDR',status:'done',detail:'<img src=x onerror=alert(1)>',latency_ms:315});
@@ -165,6 +195,31 @@ async function main() {
     assert.deepEqual(errors, [], 'no browser console errors');
     assert.equal(transportErrors.length,1,'unavailable optional ALU handled cleanly (one expected HTTP 503 diagnostic)');
     console.log('PASS: live contract, hello/snapshot race, commands, skipped micro-op, safe text, log scrolling, errors, reconnect refresh; optional ALU 503 stays hidden');
+    const aluView=await context.newPage();let aluPeer;
+    aluView.on('pageerror',e=>errors.push(e.message));
+    await aluView.route('**/*',route=>{
+      const req=route.request(),url=new URL(req.url());let body;
+      if(req.isNavigationRequest())return route.fulfill({contentType:'text/html',body:html});
+      if(url.pathname==='/static/alu-tile.js')return route.fulfill({contentType:'application/javascript',body:'window.AluTile={mount(){window.tileMessages=[];return {onMessage(msg){window.tileMessages.push(msg)},setNumberLine(data){window.tileLine=data},destroy(){}}}};'});
+      if(url.pathname==='/health')body=health;
+      if(url.pathname==='/state')body=state;
+      if(url.pathname==='/decoder')body=decoder;
+      if(url.pathname==='/programs')body=['fib_short'];
+      if(url.pathname==='/number_line')body={fixture:true};
+      return route.fulfill({contentType:'application/json',body:JSON.stringify(body)});
+    });
+    await aluView.routeWebSocket('ws://127.0.0.1:18973/ws',ws=>ws.send(JSON.stringify({type:'hello',data:health})));
+    await aluView.routeWebSocket('ws://localhost:8002/ws',ws=>{aluPeer=ws;});
+    await aluView.goto(origin+'/');
+    await aluView.waitForFunction(()=>!document.querySelector('#alu-panel').hidden);
+    for(const op of ['PC_INC','NOP','ADD','SUB','CMP'])for(const type of ['alu_start','alu_done'])aluPeer.send(JSON.stringify({type,data:{op,cycle_id:500}}));
+    await aluView.waitForFunction(()=>window.tileMessages.length===6);
+    assert.deepEqual(await aluView.evaluate(()=>window.tileMessages.map(m=>m.data.op)),['ADD','ADD','SUB','SUB','CMP','CMP']);
+    aluPeer.send(JSON.stringify({type:'error',data:{code:'ALU_ERROR',message:'Route unavailable'}}));
+    await aluView.waitForFunction(()=>window.tileMessages.length===7);
+    assert.equal(await aluView.evaluate(()=>window.tileMessages.at(-1).type),'error','ALU faults stop in-progress animation');
+    assert.deepEqual(errors,[]);
+    console.log('PASS: Calendar recurrence latency, live result pairing, bounded history, reset, and ADD/SUB/CMP-only ALU animation');
     await context.close();
   } finally {await browser.close();}
 }
