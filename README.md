@@ -77,6 +77,8 @@ answer: the CPU does. `!in 42` feeds the `IN` instruction, and `!run`, `!pause`,
 
 ```
 python -m chatinput fake                          # type chat yourself, no quota used
+python -m chatinput twitch <channel>              # Twitch chat: anonymous, no key, no quota
+python -m chatinput twitch <channel> --memory lichess   # also load + run each job on the Lichess drive
 $env:YOUTUBE_API_KEY="..."                        # Cloud project with YouTube Data API v3
 python -m chatinput youtube https://youtube.com/live/VIDEO_ID
 python -m chatinput youtube VIDEO_ID --poll       # REST polling fallback
