@@ -18,7 +18,7 @@ def test_health_decoder_programs():
         h = c.get("/health").json()
         assert h["component"] == "GCAL_CU" and h["calendar"] == "fake"
         assert h["subsystems"] == {"alu": "live", "memory": "mock", "disk": "mock",
-                                   "input": "mock", "output": "mock"}  # fmt: skip
+                                   "input": "mock", "output": "mock", "vram": "mock"}  # fmt: skip
         d = c.get("/decoder").json()
         assert len(d["rows"]) == 16 and len(d["columns"]) == 4 and len(d["cells"]) == 64
         add = next(x for x in d["cells"] if x["opcode"] == "0x6" and x["col"] == 0)

@@ -1,0 +1,113 @@
+"""Set up a Snake game: draw the board on the GPU and write the food list to the Lichess disk.
+
+    python tools/snake_seed.py               # GPU, disk and CU URLs from config.toml
+    python tools/snake_seed.py --no-disk     # board only (the food list is already on the drive)
+
+Loading a program resets RAM, not the board or the disk, so this can run before or after
+`load snake`. It is an offline tool talking to the GPU and disk services directly, not through
+the CPU. It also sets the CU's mock heading to right (0x01) when the input is mocked. The layout must
+match programs/snake.asm (tests/test_snake.py checks that).
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from control_calendar import isa
+from control_calendar.adapters.http import HttpComponent
+
+WALL, EMPTY, HEADT, FOOD, RIGHT = 0x04, 0x00, 0x02, 0x03, 0x01
+SNAKE = [(0xA3, RIGHT), (0xA4, RIGHT), (0xA5, HEADT)]  # tail .. head, heading right
+FIRST_FOOD = 0xA9
+FOOD_LIST = [0xC7, 0xB2, 0xDB, 0x9C, 0xE4, 0xBA]  # disk sectors 1, 2, ...; then 0x00 ends it
+
+
+def board_commands() -> list[tuple[str, list[int]]]:
+    """GPU commands: walls everywhere, a 14 x 6 empty playfield, the snake, the first food."""
+    cmds = [("TFILL", [0x80, 16, 8, WALL]), ("TFILL", [0x91, 14, 6, EMPTY])]
+    cmds += [("TILE", [addr, value]) for addr, value in SNAKE]
+    return cmds + [("TILE", [FIRST_FOOD, FOOD])]
+
+
+def disk_writes() -> list[tuple[int, int]]:
+    """(sector, byte) pairs: the food list, then the 0x00 terminator."""
+    pairs = [(i + 1, tile) for i, tile in enumerate(FOOD_LIST)]
+    return pairs + [(len(FOOD_LIST) + 1, 0x00)]
+
+
+def board_tiles() -> dict[int, int]:
+    """The tile map board_commands() draws (for mocks and tests)."""
+    tiles = {a: WALL for a in range(0x80, 0x100)}
+    for row in range(1, 7):
+        for col in range(1, 15):
+            tiles[0x80 + row * 16 + col] = EMPTY
+    tiles.update(dict(SNAKE))
+    tiles[FIRST_FOOD] = FOOD
+    return tiles
+
+
+def seed_mocks(vram, disk=None) -> None:
+    """Seed a MockVram (and a MockDisk) in-process (tests)."""
+    for addr, value in board_tiles().items():
+        vram.write(isa.BYTES[addr], isa.BYTES[value])
+    for sector, value in disk_writes() if disk is not None else []:
+        disk.write_sector(isa.BYTES[sector])
+        disk.write_data(isa.BYTES[value])
+
+
+def seed_live(gpu_url: str, disk_url: str | None = None, log=print) -> None:
+    gpu = HttpComponent(gpu_url, "gpu", timeout_s=180.0)
+    for op, args in board_commands():
+        gpu.request("POST", "/gpu", {"op": op, "args": [isa.BYTES[a] for a in args],
+                                     "sync_mode": "SYNC", "src": "SNAKE_SEED"})  # fmt: skip
+        log(f"gpu  {op} {' '.join(isa.BYTES[a] for a in args)}")
+    if gpu.request("GET", "/health").get("sync_mode") == "SYNC":  # double buffered: present it
+        gpu.request("POST", "/gpu", {"op": "FLIP", "sync_mode": "SYNC", "src": "SNAKE_SEED"})
+        log("gpu  FLIP")
+    if disk_url:
+        disk = HttpComponent(disk_url, "disk", timeout_s=120.0)
+        for sector, value in disk_writes():
+            disk.request("POST", "/disk/sector", {"data": isa.BYTES[sector]})
+            disk.request("POST", "/disk/data", {"data": isa.BYTES[value], "sync_mode": "SYNC"})
+            log(f"disk sector {isa.BYTES[sector]} <- {isa.BYTES[value]}")
+
+
+def start_heading(cu_url: str, log=print) -> None:
+    """A 0x00 heading doesn't crash the game, it corrupts it (the tail overtakes
+    the head), so with --mock input set the heading to right before RUN. A live controller must
+    start at 0x01 itself and never serve 0x00."""
+    import httpx
+
+    try:
+        r = httpx.post(f"{cu_url}/mock/input", json={"data": isa.BYTES[RIGHT]}, timeout=5.0)
+    except httpx.HTTPError:
+        log(f"cu   not reachable at {cu_url}: set the heading to 0x01 before RUN")
+        return
+    if r.status_code == 200:
+        log("cu   mock input heading <- 0x01 (right)")
+    else:
+        log("cu   input is live: the controller must start at 0x01, never 0x00")
+
+
+def main(argv: list[str] | None = None) -> int:
+    from control_calendar.runtime import load_options
+
+    o = load_options()
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--gpu", default=o.urls.get("vram", "http://127.0.0.1:8007"))
+    ap.add_argument("--disk", default=o.urls.get("disk", "http://127.0.0.1:8004"))
+    ap.add_argument("--no-disk", action="store_true", help="don't write the food list")
+    ap.add_argument("--cu", default=f"http://127.0.0.1:{o.port}", help="to set the mock heading")
+    args = ap.parse_args(argv)
+    seed_live(args.gpu, None if args.no_disk else args.disk)
+    start_heading(args.cu)
+    print("board ready: load snake, set the heading, then run")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
