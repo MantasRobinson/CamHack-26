@@ -247,6 +247,12 @@ def test_web_server_html_state_config_and_sse():
         assert "scopeCanvas" in html_resp.text
         assert "WIKICLOCK" in html_resp.text
 
+        health_resp = requests.get(f"{base_url}/health", timeout=5)
+        assert health_resp.status_code == 200
+        health_json = health_resp.json()
+        assert health_json["status"] == "ok"
+        assert health_json["component"] == "WIKI_CLK"
+
         state_resp = requests.get(f"{base_url}/api/state", timeout=5)
         assert state_resp.status_code == 200
         state_json = state_resp.json()
