@@ -26,7 +26,7 @@ def test_tables():
     assert len(isa.ROW_SLOT) == 16 and isa.ROW_SLOT["0xF"] == ("15:30", "16:00")
 
 
-@pytest.mark.parametrize("name", ["fib", "fib_short"])
+@pytest.mark.parametrize("name", ["fib", "fib_short", "snake"])
 def test_committed_programs_match_source(name):
     words = assemble((PROGRAMS_DIR / f"{name}.asm").read_text(encoding="utf-8"))
     assert load_words(name) == words
