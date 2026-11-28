@@ -262,3 +262,41 @@ def test_page_coords_and_via():
     assert page_coords(url) == [(-31.63475, 129.029031), (-31.637252, 129.049907)]
     link = "Driving 4 hr 399 km via National Highway 1 and National Highway A1 Fastest route"
     assert via_roads(link) == ["National Highway 1", "National Highway A1"]
+
+
+DETOUR = (
+    '[[29342,"29.3 km",0]],[[2,["Head "]],[2,["west",1]],[2,[" on "]],[2,["National Highway A1",1]]],'
+    '[[2,["Continue onto "]],[2,["National Highway 1",1]]],'
+    '[[2,["Turn "]],[14,["left",1]],[2,[" toward "]],[2,["Eucla Telegraph Sta Rd",1]]],'
+    '[[2,["Sharp right onto "]],[2,["Eucla Telegraph Sta Rd",1]]]'
+)
+
+
+def reading_from(body: str, link_roads: list[str] | None = None):
+    from alu_maps.models import Reading
+
+    p = parse_payload(body)
+    roads = list(dict.fromkeys([*p["roads"], *(link_roads or [])]))
+    return Reading("u", p["distance_m"], p["distance_text"], p["heading_text"], roads,
+                   p["tz_warning"], False, 0, raw={"maneuvers": p["maneuvers"]})  # fmt: skip
+
+
+def test_detour_with_turns_is_rejected():
+    r = reading_from(DETOUR)
+    assert "left" not in r.roads and "Eucla Telegraph Sta Rd" in r.roads
+    with pytest.raises(AluError) as e:
+        decode("SUB", r, NL.unit_m)
+    assert e.value.code == "ROUTE_REJECTED"
+
+
+def test_detour_rejected_even_on_allowed_roads():
+    body = DETOUR.replace("Eucla Telegraph Sta Rd", "National Highway 1")
+    with pytest.raises(AluError) as e:
+        decode("SUB", reading_from(body), NL.unit_m)
+    assert e.value.code == "ROUTE_REJECTED"
+
+
+def test_toward_old_eyre_landmark_is_allowed_for_add():
+    body = '[[3997,"4.0 km",0]],[[2,["Head toward "]],[2,["Old Eyre Hwy",1]]]'
+    row, units, _ = decode("ADD", reading_from(body, ["National Highway A1"]), NL.unit_m)
+    assert units == 4 and row["data"] == "0x04"

@@ -40,10 +40,20 @@ def check_route(r: Reading, allowed: frozenset[str] = GOOGLE_ROADS) -> None:
     if r.zero:
         return
     bad = [road for road in r.roads if road not in allowed]
-    if r.raw.get("old_eyre") or any("old eyre" in road.lower() for road in r.roads) or bad:
+    # "Head toward Old Eyre Hwy" only names a landmark ahead; a road travelled is in r.roads.
+    if any("old eyre" in road.lower() for road in r.roads) or bad:
         raise AluError("ROUTE_REJECTED", f"route leaves the Eyre Highway: roads {r.roads}")
     if not r.roads:
         raise AluError("ROUTE_REJECTED", "route has no road names")
+    # The Nullarbor has no turns: anything beyond "Head ..." then "Continue onto ..." is a
+    # detour (e.g. the loop west of the WA border checkpoint) and must not decode.
+    steps = r.raw.get("maneuvers")
+    if steps is not None and (
+        not steps
+        or not steps[0].startswith("Head ")
+        or any(not m.startswith("Continue onto ") for m in steps[1:])
+    ):
+        raise AluError("ROUTE_REJECTED", f"route turns off the highway: {steps}")
 
 
 def units_of(r: Reading, unit_m: float) -> tuple[int, float]:

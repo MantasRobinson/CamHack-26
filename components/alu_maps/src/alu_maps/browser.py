@@ -25,12 +25,13 @@ CONSENT = re.compile(r"(Accept|Reject) all", re.IGNORECASE)
 DIST_TEXT = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s(km|m|miles|mile|mi|ft)\b")
 UNIT_M = {"km": 1000.0, "m": 1.0, "mi": 1609.344, "mile": 1609.344, "miles": 1609.344, "ft": 0.3048}
 PAYLOAD_DIST = re.compile(r'\[(\d+),"(\d[\d,]*(?:\.\d+)? (?:km|m|miles|mile|mi|ft))",\d\]')
-FRAG = r'\[2,\["((?:[^"\\]|\\.)*)"(,1)?\]\]'
+FRAG = r'\[\d+,\["((?:[^"\\]|\\.)*)"(,1)?\]\]'
 FRAG_LIST = re.compile(r"\[(" + FRAG + r"(?:," + FRAG + r")*)\]")
 FRAG_ONE = re.compile(FRAG)
 VERBS = ("Head", "Continue", "Turn", "Keep", "Slight", "Make", "Take", "Merge", "Exit", "At ")
 VIA = re.compile(r" via (.+?)(?: Fastest| Warning| This route|$)")
 COMPASS = {"north", "south", "east", "west", "northeast", "northwest", "southeast", "southwest"}
+NOT_ROADS = COMPASS | {"left", "right", "slight left", "slight right", "sharp left", "sharp right"}
 TZ_WARNING = "Your destination is in a different time zone"
 ZERO_TEXT = "could not calculate driving directions"
 BLOCKED = re.compile(r"unusual traffic|not a robot|recaptcha", re.IGNORECASE)
@@ -111,7 +112,7 @@ def parse_payload(body: str) -> dict:
             # "Head toward X": X is a landmark the heading points at, not a road travelled.
             if (
                 bold
-                and text.lower() not in COMPASS
+                and text.lower() not in NOT_ROADS
                 and not prev.endswith("toward ")
                 and (text not in roads)
             ):
