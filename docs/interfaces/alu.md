@@ -1,124 +1,124 @@
-# ALU interface (alu_maps) — contract v1
+# ALU interface (MAPS_ALU) — contract v2
 
-The ALU adds and combines 8-bit words by asking Google Maps for walking routes.
-One bit = one route. Maps does the addition; our code only encodes bits into
-coordinates, decodes the route distance into a count `k`, and maps `k` through a fixed table.
+Supersedes v1 (waypoint, bit-serial design).
 
-- Base URL: `http://localhost:8002` (override with env `ALU_PORT`).
-- CORS: any `http://localhost:*` / `http://127.0.0.1:*` origin.
-- `GET /` serves the dashboard (`static/index.html`) if present, else a plain-text placeholder.
+The ALU is a number line on the Eyre Highway with zero at Border Village (P0, WA/SA border).
+`W[k]` and `E[k]` (k = 0..255) are points k units west and east of P0, measured along the road.
+Google Maps measures a driving route between two points; our code only picks the points,
+reads the distance, and indexes one fixed decode table.
 
-## Envelope
+| op        | route          | distance ≈            | sign                                      |
+|-----------|----------------|-----------------------|-------------------------------------------|
+| ADD(A, B) | `W[A]` → `E[B]` | `(A + B) · unit_m`    | —                                         |
+| SUB(A, B) | `E[A]` → `E[B]` | `\|A − B\| · unit_m`  | first maneuver "west" ⇒ A > B, "east" ⇒ A < B |
+| CMP(A, B) | same as SUB    | same as SUB           | same as SUB                               |
 
-Every JSON response (success or error) uses the shared envelope from CONVENTIONS.md:
+- Base URL: `http://localhost:8002` (env `ALU_PORT`). CORS for any localhost origin.
+- `GET /` serves `static/index.html` and `/static/*` serves other static files if present;
+  otherwise `/` returns a plain-text placeholder.
+- Data values are hex strings `"0x00"`..`"0xFF"` on the bus.
 
-```json
-{"ok": true, "data": {...}, "error": null, "replay": false}
-{"ok": false, "data": null, "error": {"code": "BUSY", "message": "..."}, "replay": false}
-```
+## `POST /alu`
 
-`replay` is `true` whenever the data did not come from live Google Maps (`--replay` and `--fake`).
-
-## Endpoints
-
-### `GET /health`
-
-```json
-{"component": "alu_maps", "mode": "live" | "record" | "replay" | "fake",
- "calibrated": true, "busy": false, "word_bits": 8}
-```
-
-### `GET /calibration`
+Request: the canonical bus frame plus `data_b`. `flags` and `timestamps_ms` in requests are ignored.
+Any `src` is accepted.
 
 ```json
-{"base_m": 1234.0, "unit_m": 1000.0,
- "combos": [{"a": 0, "b": 0, "cin": 0, "k": 0, "distance_m": 1234.0, "residual_m": 3.1}, ...]}
+{"cycle_id": 17, "bus_type": "CTRL", "src": "N8N_CU", "dst": "MAPS_ALU",
+ "op": "ADD", "addr": "0x00", "data": "0x03", "data_b": "0x05",
+ "sync_mode": "SYNC", "flags": {}, "timestamps_ms": {}}
 ```
 
-`combos` has 8 entries, one per `(a, b, cin)`. 404 `NOT_CALIBRATED` if no calibration exists.
+- `op`: `"ADD"` | `"SUB"` | `"CMP"`. `data` is operand A, `data_b` is operand B.
+- `sync_mode`: `"SYNC"` (default) | `"ASYNC"`.
 
-### `POST /alu`
-
-Body:
+200 response:
 
 ```json
-{"op": "ADD" | "XOR" | "AND" | "OR" | "NAND", "a": 0, "b": 0}
+{"cycle_id": 17, "bus_type": "DATA", "src": "MAPS_ALU", "dst": "N8N_CU", "op": "ADD",
+ "addr": "0x00", "data": "0x08",
+ "flags": {"Z": false, "N": false, "C": false, "IRQ": false},
+ "sync_mode": "SYNC",
+ "timestamps_ms": {"dispatched": 1764300000000, "completed": 1764300004200, "skew_ms": 130},
+ "error": null, "replay": false, "alu": {"...": "AluDetail"}}
 ```
 
-`a` and `b` are integers 0..255. Returns 200 with `data` = `WordResult`.
-The request blocks until the whole word completes (8 routes; can take 1 to 2 minutes).
+- `dst` is the request's `src`. `op`, `addr`, `sync_mode`, `cycle_id` are echoed.
+- `dispatched` / `completed` are epoch ms. `skew_ms` is the gap between the two windows'
+  completion times (SYNC only; 0 in ASYNC).
+- CMP returns the same flags as SUB; the control unit ignores its `data`.
+- `replay` is true when the data did not come from live Google Maps (`tape`, `fake`).
 
-| HTTP | code             | meaning                                                   |
-|------|------------------|-----------------------------------------------------------|
-| 409  | `BUSY`           | a word is already being computed                          |
-| 422  | `BAD_INPUT`      | invalid body (unknown op, out-of-range operand)           |
-| 503  | `NOT_CALIBRATED` | no `calibration.json`; run `python -m alu_maps.calibrate` |
-| 503  | `MAPS_BLOCKED`   | Google served a captcha / "unusual traffic" page          |
-| 500  | `AMBIGUOUS`      | a distance did not decode to a clean `k` after one retry  |
-| 500  | `DESYNC`         | the two lockstep windows disagreed on `k` after 2 retries |
+Errors return the same frame with `"data": null` and `"error": {"code", "message"}`:
 
-Errors never produce values: on any error no `WordResult` is returned.
+| HTTP | code             | meaning                                                         |
+|------|------------------|-----------------------------------------------------------------|
+| 409  | `BUSY`           | an operation is already in flight                               |
+| 422  | `BAD_INPUT`      | invalid frame (unknown op, bad hex, out of range)               |
+| 503  | `NOT_CALIBRATED` | no `calibration.json`; run `python -m alu_maps.calibrate`       |
+| 503  | `MAPS_BLOCKED`   | Google served a captcha / "unusual traffic" page                |
+| 500  | `AMBIGUOUS`      | residual > 0.3 · unit_m after one retry, or off-highway route   |
+| 500  | `DESYNC`         | the two SYNC windows disagreed after 2 retries                  |
 
-## WebSocket `WS /ws`
+Errors never produce values.
 
-Server-to-client only. Each message is `{"type": <type>, "data": <object>}`.
+### `AluDetail`
 
-| type         | data                                                              |
-|--------------|-------------------------------------------------------------------|
-| `hello`      | the `/health` data, sent on connect                               |
-| `word_start` | `{"op", "a", "b", "started_at"}` (`started_at` is ISO 8601)       |
-| `bit_start`  | `{"bit_index", "bit_a", "bit_b", "carry_in", "url"}`              |
-| `bit_done`   | `BitResult`                                                       |
-| `word_done`  | `WordResult`                                                      |
-| `error`      | `{"code", "message", "bit_index"}` (`bit_index` is int or `null`) |
+| field                           | type          | notes                                                         |
+|---------------------------------|---------------|---------------------------------------------------------------|
+| `backend`                       | str           | `google` \| `osrm` \| `tape` \| `fake`                        |
+| `url`                           | str           | the Maps directions URL                                       |
+| `origin`, `destination`         | object        | `{"side": "W" \| "E", "index": 0..255}`                       |
+| `distance_m_a`                  | float         | exact metres, window A                                        |
+| `distance_m_b`                  | float \| null | exact metres, window B (null in ASYNC)                        |
+| `displayed_text`                | str           | distance as shown in the panel, e.g. `"197 km"`               |
+| `units`                         | int           | `round(distance_m_a / unit_m)`                                |
+| `residual_m`                    | float         | `distance_m_a − units · unit_m`                               |
+| `heading_text`                  | str           | first maneuver text                                           |
+| `roads`                         | str[]         | road names in the selected route's directions                 |
+| `latency_ms_a`, `latency_ms_b`  | int \| null   | load-to-accepted-reading time per window (`_b` null in ASYNC) |
+| `stale_retries`                 | int           | readings rejected as stale (URL mismatch or unstable)         |
+| `desync_retries`                | int           | reloads caused by A/B disagreement                            |
+| `stale_suspected`               | bool          | ASYNC only: the page URL did not match the request            |
 
-## Types
+The exact metres come from the `/maps/preview/directions` payload (e.g. `[196762,"197 km",0]`);
+the reading is accepted only if that value, rounded the way Maps rounds it, equals `displayed_text`.
 
-### `BitResult`
+## `GET /health`
 
-| field            | type    | notes                                                       |
-|------------------|---------|-------------------------------------------------------------|
-| `bit_index`      | int     | 0 = LSB                                                     |
-| `bit_a`, `bit_b` | int     | operand bits, 0 or 1                                        |
-| `carry_in`       | int     | always 0 for bitwise ops                                    |
-| `op`             | str     | `ADD`, `XOR`, `AND`, `OR`, `NAND`                           |
-| `url`            | str     | the Google Maps walking-route URL that was loaded           |
-| `distance_m_a`   | float   | distance read by window A (left)                            |
-| `distance_m_b`   | float   | distance read by window B (right)                           |
-| `k`              | int     | decoded count of FAR slots, `round((d - base_m) / unit_m)`  |
-| `residual_m`     | float   | `d - (base_m + k * unit_m)` for window A                    |
-| `out_bit`        | int     | result bit from the lookup table                            |
-| `carry_out`      | int     | always 0 for bitwise ops                                    |
-| `latency_ms_a`   | float   | navigation-to-stable-reading time, window A                 |
-| `latency_ms_b`   | float   | same for window B                                           |
-| `stale_retries`  | int     | readings rejected as stale (wrong URL or unstable distance) |
-| `desync_retries` | int     | reloads caused by A/B disagreement                          |
-| `status`         | str     | `OK`, `AMBIGUOUS` or `DESYNC`                               |
-| `replay`         | bool    | true if not from live Maps                                  |
+```json
+{"component": "MAPS_ALU", "mode": "live" | "record" | "replay" | "fake" | "osrm",
+ "calibrated": true, "busy": false, "unit_m": 1000}
+```
 
-### `WordResult`
+## `GET /number_line`
 
-| field       | type        | notes                                    |
-|-------------|-------------|------------------------------------------|
-| `op`        | str         |                                          |
-| `a`, `b`    | int         | 0..255                                   |
-| `result`    | int         | 0..255                                   |
-| `carry_out` | int         | final carry (ADD only; 0 for bitwise)    |
-| `steps`     | BitResult[] | 8 entries, LSB first                     |
-| `total_ms`  | float       | wall time for the whole word             |
-| `status`    | str         | `OK` or `ERROR`                          |
-| `replay`    | bool        |                                          |
+```json
+{"p0": [-31.64, 129.00], "p0_name": "Border Village", "unit_m": 1000,
+ "time_zones": {"W": "Australia/Eucla", "E": "Australia/Adelaide"},
+ "W": [[lat, lng], "... x256"], "E": [[lat, lng], "... x256"]}
+```
 
-## Decode tables (the only logic in our code)
+## `WS /ws`
 
-`k` = number of FAR slots on the route = `bit_a + bit_b + carry_in`, as measured by Maps.
+Server to client only, messages `{"type", "data"}`:
 
-| k | ADD (sum, carry) | XOR | AND | OR | NAND |
-|---|------------------|-----|-----|----|------|
-| 0 | (0, 0)           | 0   | 0   | 0  | 1    |
-| 1 | (1, 0)           | 1   | 0   | 1  | 1    |
-| 2 | (0, 1)           | 0   | 1   | 1  | 0    |
-| 3 | (1, 1)           | —   | —   | —  | —    |
+| type        | data                          |
+|-------------|-------------------------------|
+| `hello`     | `/health` data, on connect    |
+| `alu_start` | request frame plus `"url"`    |
+| `alu_done`  | response frame                |
+| `error`     | `{"code", "message"}`         |
 
-Bitwise ops force slot 3 NEAR, so `k` is at most 2. ADD ripples LSB first: bit `i`'s carry
-selects the slot-3 coordinate of bit `i + 1`.
+## Decode tables (`decode_tables.json`, generated once)
+
+- ADD: `units` 0..510 → `(result, Z, N=false, C)`. Result wraps at 256; C set when units > 255.
+- SUB/CMP: `(units, heading)` → `(result, Z, N, C=false)`. N set when heading is east (A < B).
+
+## Decisions
+
+- **Second operand** travels in `data_b` (decided with the control-unit owner).
+- **SUB when A < B** returns the 8-bit two's complement, e.g. SUB 0x03 − 0x05 = 0xFE with N=1
+  (decided; the ISA owner may revisit).
+- **Zero distance** (A == B, ADD 0+0) is units = 0 only for the specific page state detected in
+  the spike; a timeout or blank panel is never 0.
