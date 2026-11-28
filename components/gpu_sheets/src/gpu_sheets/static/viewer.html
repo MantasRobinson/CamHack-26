@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OoS-8 GPU · Sheets VRAM</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --bg:#0f1115; --panel:#171a21; --line:#2a2f3a; --text:#e6e8ee; --dim:#8a90a0; --sheets:#34a853; --warn:#f2b84b; --err:#ff6b6b; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px ui-sans-serif, system-ui, "Segoe UI", sans-serif; }
+  header { display:flex; gap:12px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  h1 { font-size:15px; margin:0; } .dim { color:var(--dim); } a { color:var(--sheets); }
+  .badge { padding:2px 8px; border-radius:999px; border:1px solid var(--line); font-weight:600; font-size:12px; }
+  main { display:grid; grid-template-columns: 1fr 420px; gap:14px; padding:14px 16px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; min-width:0; }
+  .panel h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:0 0 10px; }
+  canvas { width:100%; image-rendering: pixelated; border-radius:6px; background:#000; display:block; }
+  .stats { display:flex; gap:16px; flex-wrap:wrap; margin-top:10px; color:var(--dim); } .stats b { color:var(--text); }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th { text-align:left; color:var(--dim); font-weight:600; padding:3px 6px; border-bottom:1px solid var(--line); }
+  td { padding:3px 6px; border-bottom:1px solid #20242d; font-family: ui-monospace, Consolas, monospace; }
+  .queued td { color:var(--warn); } .err td { color:var(--err); }
+  form { display:flex; gap:6px; margin-top:12px; } input, button, select { background:#1d212a; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:5px 9px; font:inherit; }
+  input { flex:1; }
+  .hint { color:var(--dim); font-size:11.5px; margin-top:6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>OoS-8 GPU</h1>
+  <span class="badge" id="gpu">…</span>
+  <span class="dim">VRAM &amp; command buffer in <span id="sheet">…</span></span>
+  <a id="sheetlink" target="_blank" hidden>open the Google Sheet ↗</a>
+  <span style="flex:1"></span>
+  <label class="dim">buffering <select id="mode"><option value="SYNC">double (SYNC)</option><option value="ASYNC">single (ASYNC: tearing)</option></select></label>
+</header>
+<main>
+  <section class="panel">
+    <h2>VRAM (what the Sheet's <code>vram</code> tab shows)</h2>
+    <canvas id="screen" width="640" height="240"></canvas>
+    <div class="stats" id="stats"></div>
+    <form id="cmd">
+      <input id="cmdtext" placeholder="PUTC 0x48 · PUTN 0x2A · CLEAR 0x01 · LINE 0 0 63 23 14 · FLIP" autocomplete="off">
+      <button>Send</button>
+    </form>
+    <div class="hint">Commands typed here go through the Sheet like the CPU's do. In double-buffered mode nothing shows until <code>FLIP</code>.</div>
+  </section>
+  <section class="panel">
+    <h2>Command buffer (the Sheet's <code>commands</code> tab)</h2>
+    <table><thead><tr><th>seq</th><th>op</th><th>args</th><th>status</th><th>ms in queue</th></tr></thead><tbody id="cmds"></tbody></table>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const ctx = $("screen").getContext("2d");
+async function refresh() {
+  try {
+    const s = await (await fetch("/api/state")).json();
+    const sx = $("screen").width / s.width, sy = $("screen").height / s.height;
+    s.framebuffer.forEach((row, y) => row.forEach((c, x) => {
+      const [r, g, b] = s.palette[c]; ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.fillRect(x * sx, y * sy, Math.ceil(sx) - 1, Math.ceil(sy) - 1);
+    }));
+    $("gpu").textContent = s.gpu; $("sheet").textContent = s.sheet;
+    if (s.sheet_url) { $("sheetlink").hidden = false; $("sheetlink").href = s.sheet_url; }
+    if (document.activeElement !== $("mode")) $("mode").value = s.sync_mode;
+    const st = s.stats;
+    $("stats").innerHTML = `frames <b>${st.frames}</b> · commands run <b>${st.executed}</b> · queued <b>${st.queued}</b> · Sheet reads <b>${st.sheet_reads}</b> / writes <b>${st.sheet_writes}</b>` +
+      (st.single_buffer_draws ? ` · <span style="color:var(--warn)">single-buffer draws <b>${st.single_buffer_draws}</b></span>` : "") +
+      (st.errors ? ` · <span style="color:var(--err)">errors <b>${st.errors}</b></span>` : "");
+    $("cmds").innerHTML = s.recent.map(e => `<tr class="${e.status === "queued" ? "queued" : e.status.startsWith("error") ? "err" : ""}">
+      <td>${e.seq}</td><td>${e.op}</td><td>${e.args.join(", ")}</td><td>${e.status}</td><td>${e.done_ms ? e.done_ms - e.issued_ms : ""}</td></tr>`).join("");
+  } catch (e) { /* service restarting */ }
+}
+$("mode").onchange = e => fetch("/mode", {method: "POST", body: JSON.stringify({sync_mode: e.target.value})});
+$("cmd").onsubmit = e => {
+  e.preventDefault();
+  const [op, ...rest] = $("cmdtext").value.trim().split(/[\s,]+/);
+  if (!op) return;
+  const args = rest.map(a => a.startsWith("0x") ? a.toUpperCase().replace("0X", "0x") : Number(a));
+  fetch("/gpu", {method: "POST", body: JSON.stringify({op, args, sync_mode: "ASYNC", src: "VIEWER"})});
+  $("cmdtext").value = "";
+};
+refresh(); setInterval(refresh, 500);
+</script>
+</body>
+</html>

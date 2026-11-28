@@ -1,0 +1,196 @@
+"""Where the GPU's memory lives: a Google Sheet (or an in-memory stand-in).
+
+Tabs:
+  commands  the command ring buffer: seq | op | args | status | issued_ms | done_ms | note
+            The CPU side appends rows ("queued"); the GPU side executes them and marks
+            them "done". This is the clock-domain crossing between the app CPU and the FPGA.
+  vram      the framebuffer: WIDTH x HEIGHT cells, each cell's background colour is a pixel.
+
+Google allows about 60 reads and 60 writes a minute per user, so every request goes
+through one throttle, and each poll's status marks and VRAM repaint are one write.
+"""
+
+from __future__ import annotations
+
+import re
+import threading
+import time
+
+from .gpu import HEIGHT, PALETTE, WIDTH
+
+API = "https://sheets.googleapis.com/v4/spreadsheets"
+SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
+HEADER = ["seq", "op", "args", "status", "issued_ms", "done_ms", "note"]
+_ROW = re.compile(r"!A(\d+)")
+
+
+class SheetError(Exception):
+    pass
+
+
+def _rgb(c: int) -> dict:
+    r, g, b = PALETTE[c & 15]
+    return {"red": r / 255, "green": g / 255, "blue": b / 255}
+
+
+class MemorySheet:
+    """Offline stand-in with the same methods as GoogleSheet."""
+    label = "in-memory sheet (offline)"
+    url = None
+
+    def __init__(self):
+        self.rows: list[list] = [HEADER[:]]
+        self.vram = [[0] * WIDTH for _ in range(HEIGHT)]
+        self.writes = self.reads = 0
+        self._lock = threading.Lock()
+
+    def setup(self) -> None:
+        pass
+
+    def append_command(self, row: list) -> int:
+        with self._lock:
+            self.writes += 1
+            self.rows.append([str(v) for v in row])
+            return len(self.rows)  # 1-based sheet row number
+
+    def queued_commands(self) -> list[tuple[int, list]]:
+        with self._lock:
+            self.reads += 1
+            return [(i + 1, r[:]) for i, r in enumerate(self.rows) if i and r[3] == "queued"]
+
+    def commit(self, done: list[tuple[int, str, int]], framebuffer: list[list[int]] | None) -> None:
+        with self._lock:
+            self.writes += 1
+            for row_no, status, done_ms in done:
+                self.rows[row_no - 1][3] = status
+                self.rows[row_no - 1][5] = str(done_ms)
+            if framebuffer is not None:
+                self.vram = [r[:] for r in framebuffer]
+
+
+class GoogleSheet:
+    def __init__(self, spreadsheet_id: str, credentials_file: str | None = None,
+                 min_interval_s: float = 1.1, session=None, api: str = API):
+        """session/api are for tests (a fake Sheets server); normally a service account is used."""
+        if session is None:
+            from google.auth.transport.requests import AuthorizedSession
+            from google.oauth2 import service_account
+            try:
+                import truststore
+                truststore.inject_into_ssl()
+            except ImportError:
+                pass
+            creds = service_account.Credentials.from_service_account_file(credentials_file, scopes=SCOPES)
+            self.service_account = creds.service_account_email
+            session = AuthorizedSession(creds)
+        else:
+            self.service_account = "test@example.invalid"
+        self.session = session
+        self.api = api
+        self.id = spreadsheet_id
+        self.min_interval_s = min_interval_s
+        self.writes = self.reads = 0
+        self._last = 0.0
+        self._lock = threading.Lock()
+        self.vram_sheet_id: int | None = None
+        self.command_sheet_id: int | None = None
+
+    @property
+    def url(self) -> str:
+        return f"https://docs.google.com/spreadsheets/d/{self.id}/edit"
+
+    @property
+    def label(self) -> str:
+        return f"Google Sheet {self.id}"
+
+    def _req(self, method: str, path: str, write: bool, **kw) -> dict:
+        with self._lock:  # one request at a time, spaced to stay under the per-minute quota
+            for _ in range(5):
+                wait = self._last + self.min_interval_s - time.monotonic()
+                if wait > 0:
+                    time.sleep(wait)
+                r = self.session.request(method, f"{self.api}/{self.id}{path}", timeout=30, **kw)
+                self._last = time.monotonic()
+                if r.status_code == 429:
+                    time.sleep(30)
+                    continue
+                if r.status_code >= 400:
+                    hint = (f" (share the sheet with {self.service_account} as an editor)"
+                            if r.status_code in (403, 404) else "")
+                    raise SheetError(f"{method} {path} -> {r.status_code}: {r.text[:300]}{hint}")
+                if write:
+                    self.writes += 1
+                else:
+                    self.reads += 1
+                return r.json() if r.content else {}
+            raise SheetError("Sheets API kept rate limiting")
+
+    def setup(self) -> None:
+        meta = self._req("GET", "?fields=sheets.properties", write=False)
+        tabs = {s["properties"]["title"]: s["properties"]["sheetId"] for s in meta.get("sheets", [])}
+        adds = []
+        if "commands" not in tabs:
+            adds.append({"addSheet": {"properties": {"title": "commands"}}})
+        if "vram" not in tabs:
+            adds.append({"addSheet": {"properties": {"title": "vram", "gridProperties": {
+                "rowCount": HEIGHT, "columnCount": WIDTH, "hideGridlines": True}}}})
+        if adds:
+            reply = self._req("POST", ":batchUpdate", write=True, json={"requests": adds})
+            for rep in reply.get("replies", []):
+                p = rep.get("addSheet", {}).get("properties", {})
+                tabs[p.get("title")] = p.get("sheetId")
+        self.vram_sheet_id = tabs["vram"]
+        self.command_sheet_id = tabs["commands"]
+        self._req("PUT", "/values/commands!A1:G1?valueInputOption=RAW", write=True,
+                  json={"values": [HEADER]})
+        # square pixels, no gridlines
+        sid = self.vram_sheet_id
+        self._req("POST", ":batchUpdate", write=True, json={"requests": [
+            {"updateSheetProperties": {"properties": {"sheetId": sid, "gridProperties": {
+                "rowCount": HEIGHT, "columnCount": WIDTH, "hideGridlines": True}},
+                "fields": "gridProperties(rowCount,columnCount,hideGridlines)"}},
+            {"updateDimensionProperties": {"range": {"sheetId": sid, "dimension": "COLUMNS",
+                                                     "startIndex": 0, "endIndex": WIDTH},
+                                           "properties": {"pixelSize": 16}, "fields": "pixelSize"}},
+            {"updateDimensionProperties": {"range": {"sheetId": sid, "dimension": "ROWS",
+                                                     "startIndex": 0, "endIndex": HEIGHT},
+                                           "properties": {"pixelSize": 16}, "fields": "pixelSize"}},
+        ]})
+
+    def append_command(self, row: list) -> int:
+        body = {"values": [[str(v) for v in row]]}
+        reply = self._req("POST", "/values/commands!A:G:append?valueInputOption=RAW"
+                                  "&insertDataOption=INSERT_ROWS", write=True, json=body)
+        m = _ROW.search(reply.get("updates", {}).get("updatedRange", ""))
+        if not m:
+            raise SheetError(f"append returned no row: {reply}")
+        return int(m.group(1))
+
+    def queued_commands(self) -> list[tuple[int, list]]:
+        reply = self._req("GET", "/values/commands!A2:G", write=False)
+        out = []
+        for i, row in enumerate(reply.get("values", [])):
+            row = (row + [""] * 7)[:7]
+            if row[3] == "queued":
+                out.append((i + 2, row))
+        return out
+
+    def commit(self, done: list[tuple[int, str, int]], framebuffer: list[list[int]] | None) -> None:
+        def cell(row_no: int, col: int, text: str) -> dict:
+            return {"updateCells": {
+                "range": {"sheetId": self.command_sheet_id, "startRowIndex": row_no - 1,
+                          "endRowIndex": row_no, "startColumnIndex": col, "endColumnIndex": col + 1},
+                "rows": [{"values": [{"userEnteredValue": {"stringValue": text}}]}],
+                "fields": "userEnteredValue"}}
+        requests = []
+        for row_no, status, done_ms in done:
+            requests += [cell(row_no, 3, status), cell(row_no, 5, str(done_ms))]   # D = status, F = done_ms
+        if framebuffer is not None:
+            requests.append({"updateCells": {
+                "range": {"sheetId": self.vram_sheet_id, "startRowIndex": 0, "endRowIndex": HEIGHT,
+                          "startColumnIndex": 0, "endColumnIndex": WIDTH},
+                "rows": [{"values": [{"userEnteredFormat": {"backgroundColor": _rgb(c)}} for c in row]}
+                         for row in framebuffer],
+                "fields": "userEnteredFormat.backgroundColor"}})
+        if requests:
+            self._req("POST", ":batchUpdate", write=True, json={"requests": requests})
