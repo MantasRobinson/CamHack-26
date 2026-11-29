@@ -1,8 +1,10 @@
 **CamHack 26**
 
-# The Out-of-Sync Computer (OoS-8): 2nd place at CamHack 2026
+# Shelly, the Out-of-Sync Computer (OoS-8): 2nd place at CamHack 2026
 
 A working 8-bit computer whose parts are everyday apps, built at CamHack 2026 for the theme **"Out of Sync"**, where it came **2nd**. You steer the demo game, Snake, by scrolling Instagram Reels and clicking buttons in Discord.
+
+**Why "Shelly":** it's PowerShell (one script, `start_all.ps1`, brings the whole machine to life) plus Mary Shelley's Frankenstein: a creature stitched together from parts that were never meant to work together.
 
 | Part | App |
 |---|---|
