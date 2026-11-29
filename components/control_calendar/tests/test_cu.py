@@ -293,6 +293,12 @@ def test_tick_filters():
     assert r.m.tick({"cycle": 1})["reason"] == "not_running"
     r.m.control("run")
     assert r.m.tick({"cycle": 2, "edge": "FALLING"})["reason"] == "falling_edge"
+    r.m.control("pause")
+    ddr = Rig(clock="wikipedia", clock_edges="both")       # both edges tick (double data rate)
+    ddr.m.control("load", "fib_short")
+    ddr.m.control("run")
+    assert ddr.m.tick({"cycle": 2, "edge": "FALLING"})["accepted"] is True
+    ddr.m.control("pause")
     m = Rig(clock="manual")
     m.m.control("run")
     assert m.m.tick({"cycle": 3})["reason"] == "manual_clock"  # outside ticks; Run free-runs

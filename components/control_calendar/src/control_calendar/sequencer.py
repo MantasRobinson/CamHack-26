@@ -67,6 +67,7 @@ class Machine:
         *,
         sync_mode: str = "SYNC",
         clock: str = "manual",
+        clock_edges: str = "rising",
         trace_scale: float = 60.0,
         trace_start: str = "2001-01-08",
         log=print,
@@ -78,6 +79,7 @@ class Machine:
         self._emit = emit or (lambda _t, _d: None)
         self.sync_mode = sync_mode
         self.clock = clock
+        self.clock_edges = clock_edges  # "rising", or "both": a falling edge is a tick too (DDR)
         self.trace_scale = trace_scale
         self.log = log
         self.state = "idle"
@@ -145,7 +147,7 @@ class Machine:
         reason = None
         if self.state == "halted":
             reason = "halted"
-        elif edge != "RISING":
+        elif edge != "RISING" and self.clock_edges != "both":
             reason = "falling_edge"
         elif not manual and self.clock == "manual":
             reason = "manual_clock"

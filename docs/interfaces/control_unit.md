@@ -99,7 +99,7 @@ Accepts either the contract shape or the Wikipedia clock's native webhook payloa
 | `article_title` | `title`         |                                           |
 | `delta_bytes`   | `delta`         |                                           |
 | `period_ms`     | `dt_s` × 1000   | timing telemetry; `null` on the first tick |
-| —               | `edge`          | only `"RISING"` (or absent) is a clock edge |
+| —               | `edge`          | `"RISING"` (or absent) is a clock edge; `"FALLING"` too when `clock_edges = "both"` |
 
 Response, returned **immediately** (the cycle runs in the background):
 
@@ -108,7 +108,7 @@ Response, returned **immediately** (the cycle runs in the background):
 ```
 
 - `reason`: `null` | `"busy"` (SYNC, a cycle is running: the tick is dropped and counted) |
-  `"not_running"` | `"halted"` | `"falling_edge"` | `"manual_clock"` (CU started with
+  `"not_running"` | `"halted"` | `"falling_edge"` (only with `clock_edges = "rising"`) | `"manual_clock"` (CU started with
   `--clock manual`).
 - `cu_cycle_id` is the CU's own cycle number (used in every `/ws` message); `null` if not accepted.
 - `halted: true` once HLT has executed (the Wikipedia clock pauses itself on it).

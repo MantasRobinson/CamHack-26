@@ -53,7 +53,8 @@ class FakeAlu:
 
 
 class Rig:
-    def __init__(self, alu_latency_s=0.0, mem_latency_s=0.0, sync_mode="SYNC", clock="manual"):
+    def __init__(self, alu_latency_s=0.0, mem_latency_s=0.0, sync_mode="SYNC", clock="manual",
+                 clock_edges="rising"):
         self.cal = FakeCalendar()
         self.ids = setup_calendars(self.cal, log=lambda *_: None)
         self.alu = FakeAlu(alu_latency_s)
@@ -71,6 +72,7 @@ class Rig:
             lambda k, d: self.events.append((k, d)),
             sync_mode=sync_mode,
             clock=clock,
+            clock_edges=clock_edges,
             log=lambda *_: None,
         )
 

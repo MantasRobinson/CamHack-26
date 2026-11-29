@@ -22,6 +22,7 @@ class Options:
     port: int = 8000
     sync_mode: str = "SYNC"
     clock: str = "manual"
+    clock_edges: str = "rising"
     trace_scale: float = 60.0
     trace_start: str = "2001-01-08"
     mock: set[str] = field(default_factory=set)
@@ -40,6 +41,7 @@ def load_options(path: Path = COMPONENT_DIR / "config.toml") -> Options:
         port=int(os.environ.get("CU_PORT", cu.get("port", 8000))),
         sync_mode=cu.get("sync_mode", "SYNC"),
         clock=cu.get("clock", "manual"),
+        clock_edges=cu.get("clock_edges", "rising"),
         trace_scale=float(cu.get("trace_scale", 60.0)),
         trace_start=cu.get("trace_start", "2001-01-08"),
         mock=set(cu.get("mock", [])),
@@ -74,6 +76,7 @@ def build_machine(o: Options, emit=None, log=print) -> Machine:
         emit,
         sync_mode=o.sync_mode,
         clock=o.clock,
+        clock_edges=o.clock_edges,
         trace_scale=o.trace_scale,
         trace_start=o.trace_start,
         log=log,

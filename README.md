@@ -20,7 +20,7 @@ The full write-up, from the idea down to the bits on the wire, is in [OVERVIEW.m
 ## Why "Out of Sync"
 
 A real CPU is a set of parts that must agree on time and state. Chip designers fight clock domains, stale reads, races and hazards to keep them in sync. We built a computer from parts that were never meant to agree. Each app has its own speed, caching, rate limits and idea of "now":
-- The clock ticks whenever someone edits English Wikipedia, so it speeds up and slows down with the world's editing.
+- The clock ticks whenever someone edits Wikipedia (any language, any wiki), so it speeds up and slows down with the world's editing.
 - Spotify's CDN serves stale playlists after a write, and Lichess serves stale games.
 - Maps takes seconds to answer; Sheets allows about one request a second.
 
@@ -84,7 +84,7 @@ The full reference is in [docs/isa.md](docs/isa.md).
 
 | Component | How it works | Folder | Port |
 |---|---|---|---|
-| **Clock** | Wikimedia's public edit stream: an edit that adds bytes is a rising edge, one that removes bytes a falling edge. SYNC drops edges while an instruction runs (clock gating). | [wikiclock](wikiclock/) | 8765 (UI) |
+| **Clock** | Wikimedia's public edit stream: an edit that adds bytes is a rising edge, one that removes bytes a falling edge, and both edges tick the CPU (like DDR memory). SYNC drops edges while an instruction runs (clock gating). | [wikiclock](wikiclock/) | 8765 (UI) |
 | **Control unit** | Four calendars: a 64-cell microcode grid (16 opcodes × 4 flag combinations), an IR event, a 256-occurrence recurring "PC" event whose next occurrence is PC + 1, and a trace with one event per instruction. Editing a cell in Calendar changes the machine. | [control_calendar](components/control_calendar/) | 8000 |
 | **ALU** | A number line on the Eyre Highway, which crosses the Nullarbor in Australia, with zero at the WA/SA border. ADD(A, B) is the drive from A km west to B km east. SUB is the drive between two points, with the sign from "Head west / east" and Z when Google can't route to the same spot. Two browser windows must agree. Readings Google can't back up are errors, never values. | [alu_maps](components/alu_maps/) | 8002 |
 | **Memory** | 16 songs stand for the hex digits; a byte is two tracks. A write rereads, splices and writes back the whole bank, because Spotify's delete removes every copy of a song. SYNC waits for the playlist's `snapshot_id` to change. | [memory_spotify](components/memory_spotify/) | 8003 |

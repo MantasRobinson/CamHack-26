@@ -85,7 +85,8 @@ try {
     $procs += Start-Process -FilePath $Python -ArgumentList $cuArgs -WorkingDirectory $RepoRoot -NoNewWindow -PassThru
 
     if ($Clock -eq "wikipedia") {
-        $clkArgs = @("-m", "wikiclock", "--ui", "--port", "8765", "--webhook", "http://127.0.0.1:8000/tick", "--trigger", "rising")
+        $clkArgs = @("-m", "wikiclock", "--ui", "--port", "8765", "--webhook", "http://127.0.0.1:8000/tick", "--trigger", "both",
+                     "--wiki", "all", "--namespace", "-1")   # every wiki and namespace, no bots; both edges tick
         if ($Mock) { $clkArgs += "--demo" }
         if ($NoBrowser) { $clkArgs += "--no-open" }
         $procs += Start-Process -FilePath $Python -ArgumentList $clkArgs -WorkingDirectory $RepoRoot -NoNewWindow -PassThru

@@ -31,7 +31,7 @@ We took the theme literally, at the level computer architects worry about it. A 
 So we built a computer whose parts were never meant to agree with each other at all. Each part is a different consumer app with its own speed, caching, rate limits and idea of "now":
 
 - **The parts are out of sync with each other.** Google Calendar answers in a few hundred milliseconds. Google Maps takes seconds to route. Spotify's CDN serves old playlists for a while after a write. Lichess serves old games. Strava processes uploads in the background. Google Sheets allows about one request a second. Every part behaves like its own clock domain.
-- **Some parts only work because they're out of sync.** The clock ticks whenever someone somewhere edits English Wikipedia, so it speeds up and slows down with global editing activity. Memory has to cope with Spotify serving stale playlists, and the disk has to cope with Lichess serving stale games.
+- **Some parts only work because they're out of sync.** The clock ticks whenever someone somewhere edits Wikipedia, so it speeds up and slows down with global editing activity. Memory has to cope with Spotify serving stale playlists, and the disk has to cope with Lichess serving stale games.
 - **We solve real CPU problems with absurd materials.** Stale reads, lost updates, clock gating, double buffering and tearing, hazards between overlapping instructions: each one shows up for real in this machine, and each one gets a real-hardware fix.
 
 Every component has two modes. **SYNC** pays the price to be correct: it adds wait states, barriers and verification. **ASYNC** skips those and lets the desyncs through, where you can see and count them. Section 8 covers both.
@@ -155,7 +155,7 @@ Programs are written in a small assembler syntax (`label: OP operands ; comment`
 
 This is the full path of one instruction, say `ADD R2, R1`, from a Wikipedia edit to the result landing in Spotify.
 
-1. **Clock edge.** Someone edits an English Wikipedia article. The edit arrives on Wikimedia's public EventStream. The clock turns an edit that *adds* bytes into a rising edge and one that removes bytes into a falling edge. A rising edge becomes `POST /tick` to the control unit, carrying the article title and the byte delta. The dashboard shows which article clocked the CPU.
+1. **Clock edge.** Someone edits a Wikipedia page, in any language. The edit arrives on Wikimedia's public EventStream. The clock turns an edit that *adds* bytes into a rising edge and one that removes bytes into a falling edge. Each edge, rising or falling, becomes `POST /tick` to the control unit, carrying the article title and the byte delta. The dashboard shows which article clocked the CPU.
 2. **Read PC and FLAGS** from the Spotify RAM playlist (addresses 0x04 and 0x06). Each is two tracks decoded through the 16-song lookup table.
 3. **Fetch.** Instruction k lives at tracks 4k..4k+3 of the ROM playlist. Four songs make two bytes, for example `0x62 0x01`. Fixed tables split them into fields: opcode 6, Rd = R2, Rs = R1.
 4. **Decode, in Google Calendar.** The opcode chooses a *row* (a time of day: 08:00 + 30 minutes × opcode). The flags choose a *column* (a day: Mon Z0 N0, Tue Z1 N0, Wed Z0 N1, Thu Z1 N1). The control unit moves the "IR" event onto that cell, so anyone looking at the Week view sees which instruction is being decoded. It then reads the cell fresh from Google. The event's description *is* the microcode:
@@ -182,8 +182,8 @@ You can edit the machine while it runs: change a decoder cell's description in t
 ### 6.1 Clock: Wikipedia ([wikiclock/](wikiclock/))
 
 - **Source:** `https://stream.wikimedia.org/v2/stream/recentchange`, a public Server-Sent Events stream of every edit on every Wikimedia wiki. It needs no login, only a descriptive User-Agent.
-- **Filter:** English Wikipedia (`enwiki`), article namespace, no bots, a non-zero byte delta. A positive delta is a rising edge and a negative one is a falling edge, so the clock line really goes up and down. `--divider N` waits for N same-polarity edits per edge, like a clock divider.
-- **Output:** `POST http://127.0.0.1:8000/tick` on each rising edge (`--trigger rising`), with the cycle number, article title, byte delta and period.
+- **Filter:** every Wikimedia wiki and namespace (`--wiki all --namespace -1`), no bots, a non-zero byte delta. The strict original (English Wikipedia articles only) gave about 0.25 CPU ticks a second; this gives about 1.8. A positive delta is a rising edge and a negative one is a falling edge, so the clock line really goes up and down. `--divider N` waits for N same-polarity edits per edge, like a clock divider.
+- **Output:** `POST http://127.0.0.1:8000/tick` on every edge (`--trigger both`). The control unit counts falling edges as ticks too (`clock_edges = "both"` in its `config.toml`), like double-data-rate memory, which doubles the clock rate. The tick carries the cycle number, article title, byte delta and period.
 - **UI:** `http://127.0.0.1:8765/` draws the clock as an oscilloscope trace, with the article behind each edge.
 - **Out of sync:** the clock rate *is* human editing activity, so it jitters constantly. In SYNC the control unit gates the clock: it drops edges that arrive while an instruction is still running and counts them. In ASYNC every edge starts a new instruction at once, so overlapping instructions race.
 - **Manual clock:** with `-Clock manual`, the dashboard's **Step** runs one instruction and **Run** starts the next instruction as soon as the last one retires.
