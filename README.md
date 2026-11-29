@@ -1,8 +1,8 @@
 **CamHack 26**
 
-# The Out-of-Sync Computer (OoS-8)
+# The Out-of-Sync Computer (OoS-8): 2nd place at CamHack 2026
 
-A working 8-bit computer whose parts are everyday apps, built at CamHack 2026 for the theme **"Out of Sync"**. You steer the demo game, Snake, by scrolling Instagram Reels and clicking buttons in Discord.
+A working 8-bit computer whose parts are everyday apps, built at CamHack 2026 for the theme **"Out of Sync"**, where it came **2nd**. You steer the demo game, Snake, by scrolling Instagram Reels and clicking buttons in Discord.
 
 | Part | App |
 |---|---|
