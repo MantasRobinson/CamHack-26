@@ -1,8 +1,8 @@
-# OOS-8 Basys 3 2D Rasteriser (SystemVerilog + UVM 1.2)
+# Shelly Basys 3 2D Rasteriser (SystemVerilog + UVM 1.2)
 
-Hardware-in-the-loop 16-opcode 2D rasteriser targeting the **Digilent Basys 3 (Xilinx Artix-7 `xc7a35tcpg236-1`)**, built for **OOS-8**—a 9-platform custom-ISA 8-bit computer that won **2nd Place (£500) at CamHack 2026**.
+Hardware-in-the-loop 16-opcode 2D rasteriser targeting the **Digilent Basys 3 (Xilinx Artix-7 `xc7a35tcpg236-1`)**, built for **Shelly**—a 9-platform custom-ISA 8-bit computer that won **2nd Place (£500) at CamHack 2026**.
 
-Because the OOS-8 cloud CPU runs at ~0.2 Hz with 32 bytes of Spotify playlist RAM, rendering a 64×52 pixel display in software is infeasible. This FPGA offloads all framebuffer storage, tile expansion, Bresenham line/rectangle rasterisation, and 5×7 font blitting into 100 MHz Artix-7 silicon, streaming finished frames back over USB-UART to paint live pixel art in **Google Sheets** while keeping the Python host bus strictly stateless (zero rendering arithmetic in glue code).
+Because the Shelly cloud CPU runs at ~0.2 Hz with 32 bytes of Spotify playlist RAM, rendering a 64×52 pixel display in software is infeasible. This FPGA offloads all framebuffer storage, tile expansion, Bresenham line/rectangle rasterisation, and 5×7 font blitting into 100 MHz Artix-7 silicon, streaming finished frames back over USB-UART to paint live pixel art in **Google Sheets** while keeping the Python host bus strictly stateless (zero rendering arithmetic in glue code).
 
 ---
 
