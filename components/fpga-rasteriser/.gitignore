@@ -1,0 +1,46 @@
+# ---- Vivado Build Output & Bitstreams ----
+build/
+*.bit
+*.bin
+*.mcs
+*.prm
+*.dcp
+*.ltx
+
+# ---- Vivado xsim / xvlog / xelab Simulation ----
+xsim.dir/
+xsim.covdb/
+*.wdb
+*.vcd
+*.pb
+*.jou
+*.log
+*.str
+webtalk*.jou
+webtalk*.log
+.Xil/
+
+# ---- Vivado GUI Project Artifacts (if opened in GUI) ----
+*.cache/
+*.gen/
+*.hw/
+*.ip_user_files/
+*.runs/
+*.sim/
+*.srcs/
+vivado*.backup.jou
+vivado*.backup.log
+usage_statistics_webtalk.*
+
+# ---- Python & Environment ----
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+.env
+
+# ---- OS / Editor ----
+.DS_Store
+Thumbs.db
+*.swp
